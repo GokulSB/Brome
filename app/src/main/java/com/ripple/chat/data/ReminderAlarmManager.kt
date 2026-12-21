@@ -105,4 +105,17 @@ class ReminderAlarmManager(private val context: Context) {
         val interval = prefs.getInt("snooze_interval_$threadId", -1)
         return if (interval != -1) interval else null
     }
+
+    fun rearmAllReminders() {
+        val existingSnoozed = prefs.getString("snoozed_threads", "")
+            ?.split(",")
+            ?.mapNotNull { it.trim().toLongOrNull() }
+            .orEmpty()
+        existingSnoozed.forEach { tid ->
+            val interval = getSnoozeInterval(tid)
+            if (interval != null) {
+                setRepeatingSnooze(listOf(tid), interval)
+            }
+        }
+    }
 }

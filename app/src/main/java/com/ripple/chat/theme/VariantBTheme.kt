@@ -240,8 +240,8 @@ val VariantBTypography: Typography
 @Composable
 fun BromeVariantBTheme(
     darkTheme: Boolean = when (LocalThemeConfig.current?.themeMode) {
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
+        ThemeMode.LIGHT, ThemeMode.PURE_WHITE -> false
+        ThemeMode.DARK, ThemeMode.AMOLED -> true
         else -> isSystemInDarkTheme()
     },
     appearance: BromeAppearance = LocalBromeAppearance.current,

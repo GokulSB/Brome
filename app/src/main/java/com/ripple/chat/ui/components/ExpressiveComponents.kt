@@ -60,7 +60,7 @@ import kotlin.math.abs
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun DecorBackground(modifier: Modifier = Modifier) {
-    val dark = isSystemInDarkTheme()
+    val dark = LocalIsDarkTheme.current
     val dotColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
     val peachColor = if (dark) DecorPeachDark.copy(alpha = 0.5f) else DecorPeachLight.copy(alpha = 0.7f)
     val yellowColor = if (dark) DecorYellowDark else DecorYellowLight
@@ -143,7 +143,7 @@ fun ShapedAvatar(
     size: Dp = 48.dp,
     modifier: Modifier = Modifier
 ) {
-    val dark = isSystemInDarkTheme()
+    val dark = LocalIsDarkTheme.current
     val hash = abs(name.hashCode())
 
     // 5 varied expressive shapes
@@ -426,7 +426,7 @@ fun ThreadRow(
                             // Tappable OTP Code Chip (yellow container)
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (isSystemInDarkTheme()) DecorYellowDark else DecorYellowLight,
+                                color = if (LocalIsDarkTheme.current) DecorYellowDark else DecorYellowLight,
                                 modifier = Modifier.clickable {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     clipboard.setPrimaryClip(ClipData.newPlainText("OTP", otpCode))

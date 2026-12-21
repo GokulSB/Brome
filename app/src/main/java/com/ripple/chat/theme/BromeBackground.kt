@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import com.ripple.chat.data.BackgroundDesign
 import com.ripple.chat.data.GradientWashLevel
 import com.ripple.chat.data.ThemeMode
+import com.ripple.chat.data.isDarkMode
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -34,19 +35,20 @@ fun BromeBackground(
     content: @Composable () -> Unit = {}
 ) {
     val themeConfig = LocalThemeConfig.current
-    val dark = when (themeConfig?.themeMode) {
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
-        else -> isSystemInDarkTheme()
-    }
+    val themeMode = themeConfig?.themeMode ?: ThemeMode.SYSTEM
+    val dark = themeMode.isDarkMode(isSystemInDarkTheme())
 
-    val fallbackBase = if (dark) Color(0xFF101612) else Color(0xFFF4FAFC)
+    val fallbackBase = if (themeMode == ThemeMode.AMOLED) Color.Black else if (dark) Color(0xFF101612) else if (themeMode == ThemeMode.PURE_WHITE) Color.White else Color(0xFFF4FAFC)
     val fallbackPrimary = if (dark) Color(0xFFCDF564) else Color(0xFF00698B)
     val fallbackSecondary = if (dark) Color(0xFFB8A9FF) else Color(0xFF6B3FD4)
     val fallbackTertiary = if (dark) Color(0xFFFF8F6B) else Color(0xFFB4552A)
     val fallbackInk = if (dark) Color(0xFFFFFFFF) else Color(0xFF0F2127)
 
-    val baseColor = if (design == BackgroundDesign.AMOLED && dark) Color.Black else (MaterialTheme.colorScheme.background.takeIf { it != Color.Unspecified } ?: fallbackBase)
+    val baseColor = when {
+        themeMode == ThemeMode.AMOLED || (design == BackgroundDesign.AMOLED && dark) -> Color.Black
+        themeMode == ThemeMode.PURE_WHITE -> Color.White
+        else -> MaterialTheme.colorScheme.background.takeIf { it != Color.Unspecified } ?: fallbackBase
+    }
     val primaryColor = MaterialTheme.colorScheme.primary.takeIf { it != Color.Unspecified } ?: fallbackPrimary
     val secondaryColor = MaterialTheme.colorScheme.secondary.takeIf { it != Color.Unspecified } ?: fallbackSecondary
     val tertiaryColor = MaterialTheme.colorScheme.tertiary.takeIf { it != Color.Unspecified } ?: fallbackTertiary
@@ -265,6 +267,109 @@ fun BromeBackground(
                                             radius = 300f * scale,
                                             center = Offset(w, 0.5f * h)
                                         )
+                                    }
+                                    BackgroundDesign.AURORA -> {
+                                        val auroraColors = listOf(primaryColor, secondaryColor, tertiaryColor)
+                                        auroraColors.forEachIndexed { idx, col ->
+                                            val startX = (0.15f + 0.30f * idx + rnd.nextFloat() * 0.1f) * w
+                                            val startY = (0.15f + 0.28f * idx) * h
+                                            val bandR = (260f + rnd.nextFloat() * 90f) * scale
+                                            val a = if (dark) 0.20f else 0.16f
+                                            rotate(-28f + idx * 14f, pivot = Offset(startX, startY)) {
+                                                drawOval(
+                                                    brush = Brush.radialGradient(
+                                                        colors = listOf(col.copy(alpha = a), col.copy(alpha = 0f)),
+                                                        center = Offset(startX, startY),
+                                                        radius = bandR
+                                                    ),
+                                                    topLeft = Offset(startX - bandR * 1.3f, startY - bandR * 0.55f),
+                                                    size = Size(bandR * 2.6f, bandR * 1.1f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    BackgroundDesign.RIPPLES -> {
+                                        val foci = listOf(
+                                            Offset(0.18f * w, 0.22f * h) to primaryColor,
+                                            Offset(0.84f * w, 0.78f * h) to tertiaryColor
+                                        )
+                                        val strokePx = 1.4.dp.toPx()
+                                        foci.forEach { (center, col) ->
+                                            for (ring in 1..8) {
+                                                val rad = ring * 44f * scale
+                                                val ringAlpha = ((1f - ring / 9.5f) * if (dark) 0.22f else 0.18f).coerceAtLeast(0.03f)
+                                                drawCircle(
+                                                    color = col.copy(alpha = ringAlpha),
+                                                    radius = rad,
+                                                    center = center,
+                                                    style = Stroke(width = strokePx)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    BackgroundDesign.GRID_GLOW -> {
+                                        val cell = 36.dp.toPx()
+                                        val cols = (w / cell).toInt() + 1
+                                        val rows = (h / cell).toInt() + 1
+                                        val lineCol = inkColor.copy(alpha = if (dark) 0.06f else 0.05f)
+                                        val lineW = 0.8.dp.toPx()
+                                        for (c in 0..cols) {
+                                            val x = c * cell
+                                            drawLine(lineCol, Offset(x, 0f), Offset(x, h), strokeWidth = lineW)
+                                        }
+                                        for (r in 0..rows) {
+                                            val y = r * cell
+                                            drawLine(lineCol, Offset(0f, y), Offset(w, y), strokeWidth = lineW)
+                                        }
+                                        val glowAnchors = listOf(
+                                            Offset(0.25f * w, 0.25f * h) to primaryColor,
+                                            Offset(0.75f * w, 0.65f * h) to secondaryColor
+                                        )
+                                        glowAnchors.forEach { (pt, col) ->
+                                            drawCircle(
+                                                brush = Brush.radialGradient(
+                                                    colors = listOf(col.copy(alpha = if (dark) 0.18f else 0.14f), Color.Transparent),
+                                                    center = pt,
+                                                    radius = 220f * scale
+                                                ),
+                                                radius = 220f * scale,
+                                                center = pt
+                                            )
+                                        }
+                                    }
+                                    BackgroundDesign.STARBURST -> {
+                                        val cx = 0.82f * w
+                                        val cy = 0.18f * h
+                                        val rays = 12
+                                        val rayLen = 420f * scale
+                                        for (i in 0 until rays) {
+                                            val angle = (i * 2f * Math.PI.toFloat() / rays)
+                                            val end = Offset(cx + rayLen * cos(angle), cy + rayLen * sin(angle))
+                                            val col = if (i % 2 == 0) primaryColor else tertiaryColor
+                                            drawLine(
+                                                brush = Brush.linearGradient(
+                                                    colors = listOf(col.copy(alpha = if (dark) 0.14f else 0.12f), Color.Transparent),
+                                                    start = Offset(cx, cy),
+                                                    end = end
+                                                ),
+                                                start = Offset(cx, cy),
+                                                end = end,
+                                                strokeWidth = (18f + (i % 3) * 8f) * scale
+                                            )
+                                        }
+                                        val stars = listOf(Cookie8Shape, Sunny12Shape, Flower5Shape)
+                                        for (s in 0 until 6) {
+                                            val sz = (48f + rnd.nextFloat() * 54f) * scale
+                                            val sx = rnd.nextFloat() * w
+                                            val sy = (0.35f + rnd.nextFloat() * 0.60f) * h
+                                            val outline = stars[s % stars.size].createOutline(Size(sz, sz), androidx.compose.ui.unit.LayoutDirection.Ltr, this)
+                                            if (outline is androidx.compose.ui.graphics.Outline.Generic) {
+                                                val offset = Offset(sx - sz / 2f, sy - sz / 2f)
+                                                drawContext.transform.translate(offset.x, offset.y)
+                                                drawPath(outline.path, color = (if (s % 2 == 0) secondaryColor else primaryColor).copy(alpha = 0.10f))
+                                                drawContext.transform.translate(-offset.x, -offset.y)
+                                            }
+                                        }
                                     }
                                     BackgroundDesign.PLAIN, BackgroundDesign.AMOLED -> { /* Base color only */ }
                                 }

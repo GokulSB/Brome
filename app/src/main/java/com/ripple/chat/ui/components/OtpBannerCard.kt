@@ -56,7 +56,7 @@ fun OtpBannerSection(
 
     val activeItems = remember(items, dismissedIds, currentTime) {
         items.filter { item ->
-            !dismissedIds.contains(item.id) && (currentTime <= item.expiresAt + 30_000L)
+            !dismissedIds.contains(item.id) && currentTime < item.expiresAt
         }
     }
 
@@ -145,14 +145,19 @@ fun OtpBannerCard(
             val totalSec = remainingMs / 1000
             if (totalSec == 60L || totalSec == 30L || totalSec == 0L) {
                 val announceText = if (totalSec == 0L) "Verification code expired" else "Verification code expires in $totalSec seconds"
-                val event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_ANNOUNCEMENT)
+                val event = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    AccessibilityEvent().apply { eventType = AccessibilityEvent.TYPE_VIEW_FOCUSED }
+                } else {
+                    @Suppress("DEPRECATION")
+                    AccessibilityEvent.obtain(AccessibilityEvent.TYPE_ANNOUNCEMENT)
+                }
                 event.text.add(announceText)
                 accessibilityManager.sendAccessibilityEvent(event)
             }
         }
     }
 
-    val dark = isSystemInDarkTheme()
+    val dark = com.ripple.chat.theme.LocalIsDarkTheme.current
     val bgColor = when {
         isExpired -> MaterialTheme.colorScheme.surfaceContainer
         isExpiringSoon -> if (dark) Color(0xFF93000A) else Color(0xFFFFDAD6)
@@ -187,14 +192,12 @@ fun OtpBannerCard(
 
     val cardShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp, bottomEnd = 32.dp, bottomStart = 12.dp)
 
-    val dismissState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { dismissValue ->
-            if (dismissValue == SwipeToDismissBoxValue.StartToEnd || dismissValue == SwipeToDismissBoxValue.EndToStart) {
-                onDismiss()
-                true
-            } else false
+    val dismissState = rememberSwipeToDismissBoxState()
+    LaunchedEffect(dismissState.currentValue) {
+        if (dismissState.currentValue == SwipeToDismissBoxValue.StartToEnd || dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
+            onDismiss()
         }
-    )
+    }
 
     SwipeToDismissBox(
         state = dismissState,

@@ -1,2805 +1,1685 @@
 package com.ripple.chat.ui.settings
 
-import android.app.Activity
-import android.content.Context
-import androidx.appcompat.app.AppCompatDelegate
-import androidx.core.os.LocaleListCompat
-import androidx.compose.animation.*
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import android.Manifest
+import android.app.role.RoleManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Telephony
+import android.telephony.SubscriptionManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
-import com.ripple.chat.R
+import androidx.compose.ui.zIndex
+import androidx.core.content.ContextCompat
 import com.ripple.chat.data.*
 import com.ripple.chat.theme.*
 import com.ripple.chat.ui.AppStrings
+import com.ripple.chat.ui.components.BromeToast
+import com.ripple.chat.ui.components.ExpressiveScreenHeader
+import kotlinx.coroutines.launch
+import kotlin.math.atan2
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
-val robustColors = listOf(
-    null, // Default
-    0xFF2196F3.toInt(), // Blue
-    0xFF4CAF50.toInt(), // Green
-    0xFF9C27B0.toInt(), // Purple
-    0xFFE91E63.toInt(), // Pink
-    0xFFFF9800.toInt(), // Orange
-    0xFF607D8B.toInt(), // Blue Gray
-    0xFFF44336.toInt(), // Red
-    0xFFD84A3B.toInt()  // Dark Orange/Red
-)
-
-enum class SettingsDetailPage {
-    APPEARANCE, LAYOUT, AUTO_DELETE_LANG, DYNAMIC_ISLAND
+enum class SettingsCategory(val label: String, val icon: ImageVector) {
+    ALL("All", Icons.Rounded.GridView),
+    THEME_STUDIO("Theme Studio", Icons.Rounded.Palette),
+    DISPLAY("Display", Icons.Rounded.AspectRatio),
+    SAFETY("SMS & Safety", Icons.Rounded.Shield),
+    BACKUP("Backup", Icons.Rounded.CloudSync)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onNavigateToThemeStudio: () -> Unit = {},
+    onNavigateToSelfTest: () -> Unit = {},
+    initialCategory: SettingsCategory = SettingsCategory.ALL
 ) {
     val context = LocalContext.current
-    val dark = isSystemInDarkTheme()
-
-    val appVersionName = remember(context) {
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageInfo(context.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0)).versionName
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo(context.packageName, 0).versionName
-            } ?: "2.0"
-        } catch (_: Exception) {
-            "2.0"
-        }
-    }
-
     val bromeSettings = remember { BromeSettings(context) }
-    val appearance by bromeSettings.appearanceFlow.collectAsState(initial = BromeAppearance())
-    val islandSettings by bromeSettings.islandSettingsFlow.collectAsState(initial = DynamicIslandSettings())
-
     val themeSettings = remember { ThemeSettings(context) }
     val themeConfig by themeSettings.themeConfigFlow.collectAsState(initial = null)
+    val appearance by bromeSettings.appearanceFlow.collectAsState(initial = BromeAppearance())
     val coroutineScope = rememberCoroutineScope()
 
-    var activeDetailPage by remember { mutableStateOf<SettingsDetailPage?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
+    var selectedCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
+    var simRefreshTick by remember { mutableIntStateOf(0) }
+    var showBlockedDialog by remember { mutableStateOf(false) }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
+    var showDeleteAllMessagesDialog by remember { mutableStateOf(false) }
+    var resetFinanceOnDeleteAll by remember { mutableStateOf(true) }
+    var showResetFinanceDialog by remember { mutableStateOf(false) }
+    var colorPickerTarget by remember { mutableStateOf<String?>(null) } // "seed" | "sender" | "receiver"
+    var seedShuffleTick by remember { mutableIntStateOf(0) }
+    val smsRepo = remember(context) { SmsRepository(context) }
+    val keywordsVersion by CategoryKeywordManager.keywordsVersion.collectAsState()
 
-    fun matches(vararg terms: String): Boolean {
-        if (searchQuery.isBlank()) return true
-        val q = searchQuery.trim().lowercase()
-        return terms.any { it.lowercase().contains(q) }
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val json = BackupExportManager.exportBackupJson(context)
+                context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                BromeToast.show(context, "Backup exported successfully")
+            } catch (_: Exception) {
+                BromeToast.show(context, "Backup export failed")
+            }
+        }
     }
 
-    // Confirmation dialog for auto-delete changes
-    var pendingAutoDeleteAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var confirmationDialogMessage by remember { mutableStateOf<String?>(null) }
-
-    val dynamicColorEnabled = themeConfig?.useDynamicColor ?: true
-    val isDark = when (themeConfig?.themeMode) {
-        ThemeMode.LIGHT -> false
-        ThemeMode.DARK -> true
-        else -> isSystemInDarkTheme()
-    }
-    val seedColor = themeConfig?.customSeedColor ?: ThemeSettings.DEFAULT_COLOR
-
-    val otpQuad = BromeCategoryColors.getColors(SmsCategory.OTP, isDark, themeConfig?.categoryColors?.get("OTP"))
-
-    val cardBaseRadius = appearance.cornerRadius.dp
-    val cardSharpRadius = (appearance.cornerRadius * 0.33f).coerceAtMost(10f).dp
-    val keepOneSharp = appearance.keepOneSharpCorner
-    fun appTileShape(index: Int) = getTideCornerShape(index, baseRadius = cardBaseRadius, sharpRadius = cardSharpRadius, keepOneSharp = keepOneSharp)
-
-    CompositionLocalProvider(
-        LocalThemeConfig provides themeConfig,
-        LocalBromeAppearance provides appearance
-    ) {
-        BromeTheme(
-            dynamicColorEnabled = dynamicColorEnabled,
-            darkTheme = isDark,
-            seedColor = seedColor,
-            appearance = appearance
-        ) {
-            BromeBackground(
-                design = appearance.backgroundDesign,
-                seed = appearance.backgroundSeed,
-                washLevel = appearance.gradientWashLevel
-            ) {
-                Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                if (activeDetailPage == null) {
-                    // ─────────────────────────────────────────────────────
-                    // HUB SCREEN
-                    // ─────────────────────────────────────────────────────
-                    Column(modifier = Modifier.fillMaxSize()) {
-
-                        // Header
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                onClick = onBack,
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                modifier = Modifier.size(48.dp).pressScale()
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.AutoMirrored.Rounded.ArrowBack,
-                                        contentDescription = "Back",
-                                        tint = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.width(16.dp))
-
-                            Text(
-                                text = stringResource(R.string.settings_title),
-                                fontFamily = BricolageFontFamily,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 34.sp,
-                                letterSpacing = (-1).sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        Text(
-                            text = "Make Brome feel like yours.",
-                            fontFamily = FigtreeFontFamily,
-                            fontSize = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 28.dp, end = 20.dp, top = 4.dp, bottom = 14.dp)
-                        )
-
-                        // Content Column
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 20.dp)
-                        ) {
-                            // Search Pill
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(52.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 16.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Search,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        if (searchQuery.isEmpty()) {
-                                            Text(
-                                                text = "Search settings",
-                                                fontFamily = FigtreeFontFamily,
-                                                fontSize = 14.sp,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        BasicTextField(
-                                            value = searchQuery,
-                                            onValueChange = { searchQuery = it },
-                                            singleLine = true,
-                                            textStyle = LocalTextStyle.current.copy(
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                fontFamily = FigtreeFontFamily,
-                                                fontSize = 14.sp
-                                            ),
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    }
-                                    if (searchQuery.isNotEmpty()) {
-                                        Icon(
-                                            Icons.Rounded.Close,
-                                            contentDescription = "Clear search",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier
-                                                .size(18.dp)
-                                                .clickable { searchQuery = "" }
-                                        )
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(16.dp))
-
-                            // "Your Brome" Live Preview Card
-                            YourBromePreviewCard(appearance = appearance, themeConfig = themeConfig)
-
-                            Spacer(modifier = Modifier.height(20.dp))
-
-                            // ── SECTION 1: APPEARANCE ──
-                            if (matches("Appearance", "Background", "Wallpaper", "Design", "Theme", "Font", "Bubbles", "Color")) {
-                                TideSettingsSectionLabel(stringResource(R.string.section_appearance))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    TideBentoTile(
-                                        title = stringResource(R.string.tile_background),
-                                        description = stringResource(R.string.tile_background_desc),
-                                        icon = Icons.Rounded.Wallpaper,
-                                        iconShape = Sunny12Shape,
-                                        iconBg = MaterialTheme.colorScheme.tertiary,
-                                        iconOn = MaterialTheme.colorScheme.onTertiary,
-                                        cardShape = appTileShape(0),
-                                        onClick = { activeDetailPage = SettingsDetailPage.APPEARANCE },
-                                        modifier = Modifier.weight(1f),
-                                        livePreview = {
-                                            Text(appearance.backgroundDesign.name.lowercase().replaceFirstChar { it.uppercase() }, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                        }
-                                    )
-
-                                    val modeLabel = when (themeConfig?.themeMode) {
-                                        ThemeMode.LIGHT -> "Light"
-                                        ThemeMode.DARK -> "Dark"
-                                        else -> "System"
-                                    }
-                                    TideBentoTile(
-                                        title = "Theme & Font",
-                                        description = "Colors, typeface & chat bubbles",
-                                        icon = Icons.Rounded.Palette,
-                                        iconShape = Flower5Shape,
-                                        iconBg = MaterialTheme.colorScheme.primary,
-                                        iconOn = MaterialTheme.colorScheme.onPrimary,
-                                        cardShape = appTileShape(1),
-                                        onClick = { activeDetailPage = SettingsDetailPage.APPEARANCE },
-                                        modifier = Modifier.weight(1f),
-                                        livePreview = {
-                                            Text("$modeLabel · ${appearance.typefaceStyle.name.lowercase().replaceFirstChar { it.uppercase() }}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(20.dp))
-                            }
-
-                            // ── SECTION 2: LAYOUT & SORTING ──
-                            if (matches("Layout", "Navigation and buttons", "Search bar", "Categories", "Personal")) {
-                                TideSettingsSectionLabel(stringResource(R.string.section_layout))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    TideBentoTile(
-                                        title = stringResource(R.string.tile_nav_buttons),
-                                        description = stringResource(R.string.tile_nav_buttons_desc),
-                                        icon = Icons.Rounded.Navigation,
-                                        iconShape = Cookie8Shape,
-                                        iconBg = MaterialTheme.colorScheme.secondary,
-                                        iconOn = MaterialTheme.colorScheme.onSecondary,
-                                        cardShape = appTileShape(2),
-                                        onClick = { activeDetailPage = SettingsDetailPage.LAYOUT },
-                                        modifier = Modifier.weight(1f),
-                                        livePreview = {
-                                            Text("Nav: ${appearance.navPillHeightDp}dp · FAB", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                        }
-                                    )
-
-                                    TideBentoTile(
-                                        title = stringResource(R.string.tile_categories),
-                                        description = stringResource(R.string.tile_categories_desc),
-                                        icon = Icons.Rounded.Category,
-                                        iconShape = Clover3Shape,
-                                        iconBg = otpQuad.accent,
-                                        iconOn = otpQuad.onAccent,
-                                        cardShape = appTileShape(3),
-                                        onClick = { activeDetailPage = SettingsDetailPage.LAYOUT },
-                                        modifier = Modifier.weight(1f),
-                                        livePreview = {
-                                            val activeCount = themeConfig?.enabledCategories?.size ?: 9
-                                            Text("$activeCount active categories", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                        }
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(20.dp))
-                            }
-
-                            // ── SECTION 3: AUTO-DELETE & LANGUAGE ──
-                            if (matches("Auto-delete", "OTP", "Spam", "Recycle bin", "Language")) {
-                                TideSettingsSectionLabel(stringResource(R.string.section_autodelete_lang))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    TideBentoTile(
-                                        title = stringResource(R.string.tile_autodelete),
-                                        description = "OTP (${appearance.otpAutoDelete.label}), Spam (${appearance.spamAutoDelete.label})",
-                                        icon = Icons.Rounded.Timer,
-                                        iconShape = Sunny12Shape,
-                                        iconBg = MaterialTheme.colorScheme.primary,
-                                        iconOn = MaterialTheme.colorScheme.onPrimary,
-                                        cardShape = appTileShape(0),
-                                        onClick = { activeDetailPage = SettingsDetailPage.AUTO_DELETE_LANG },
-                                        modifier = Modifier.weight(1f),
-                                        livePreview = {
-                                            Text("OTP: ${appearance.otpAutoDelete.label}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                        }
-                                    )
-
-                                    val langDisplay = when (appearance.languageCode) {
-                                        "system" -> stringResource(R.string.lang_system)
-                                        "en" -> "English"
-                                        "es" -> "Español"
-                                        "fr" -> "Français"
-                                        "de" -> "Deutsch"
-                                        "ru" -> "Русский"
-                                        "pl" -> "Polski"
-                                        "hu" -> "Magyar"
-                                        "ar" -> "العربية"
-                                        "it" -> "Italiano"
-                                        "pt" -> "Português"
-                                        else -> appearance.languageCode
-                                    }
-                                    TideBentoTile(
-                                        title = stringResource(R.string.tile_language),
-                                        description = stringResource(R.string.tile_language_desc),
-                                        icon = Icons.Rounded.Language,
-                                        iconShape = Cookie8Shape,
-                                        iconBg = MaterialTheme.colorScheme.secondary,
-                                        iconOn = MaterialTheme.colorScheme.onSecondary,
-                                        cardShape = appTileShape(1),
-                                        onClick = { activeDetailPage = SettingsDetailPage.AUTO_DELETE_LANG },
-                                        modifier = Modifier.weight(1f),
-                                        livePreview = {
-                                            Text(langDisplay, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(20.dp))
-                            }
-
-                            // ── SECTION 4: NOTIFICATIONS & ABOUT ──
-                            if (matches("Notifications", "Dynamic island", "Island", "Pill", "Notification", "About")) {
-                                TideSettingsSectionLabel("Notifications & System")
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    val hasOverlay = android.provider.Settings.canDrawOverlays(context)
-                                    val statusText = if (islandSettings.enabled && hasOverlay) "On" else "Off"
-                                    TideBentoTile(
-                                        title = "Dynamic island",
-                                        description = "Interactive notifications pill at the top",
-                                        icon = Icons.Rounded.NotificationsActive,
-                                        iconShape = Clover3Shape,
-                                        iconBg = MaterialTheme.colorScheme.primary,
-                                        iconOn = MaterialTheme.colorScheme.onPrimary,
-                                        cardShape = appTileShape(2),
-                                        onClick = { activeDetailPage = SettingsDetailPage.DYNAMIC_ISLAND },
-                                        modifier = Modifier.weight(1f),
-                                        livePreview = {
-                                            Text(statusText, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                        }
-                                    )
-
-                                    TideBentoTile(
-                                        title = "Brome version",
-                                        description = "Modern, secure SMS for Android",
-                                        icon = Icons.Rounded.AutoAwesome,
-                                        iconShape = Squircle4Shape,
-                                        iconBg = MaterialTheme.colorScheme.tertiary,
-                                        iconOn = MaterialTheme.colorScheme.onTertiary,
-                                        cardShape = appTileShape(3),
-                                        onClick = { com.ripple.chat.ui.components.BromeToast.show(context, "Brome v$appVersionName • Up to date") },
-                                        modifier = Modifier.weight(1f),
-                                        livePreview = {
-                                            Text("v$appVersionName · Up to date", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                        }
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(40.dp))
-                            }
-                        }
-                    }
+    val restoreBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                val json = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val result = BackupExportManager.importBackupJson(context, json)
+                simRefreshTick++
+                val summary = if (result.skippedSmsNotDefault) {
+                    "Restored ${result.metaCount} settings (set Brome as Default SMS app to restore SMS)"
                 } else {
-                    // ─────────────────────────────────────────────────────
-                    // FOCUSED DETAIL PAGE
-                    // ─────────────────────────────────────────────────────
-                    when (activeDetailPage) {
-                        SettingsDetailPage.APPEARANCE -> AppearanceDetailPage(
-                            appearance = appearance,
-                            themeConfig = themeConfig,
-                            bromeSettings = bromeSettings,
-                            themeSettings = themeSettings,
-                            coroutineScope = coroutineScope,
-                            onBack = { activeDetailPage = null }
-                        )
-                        SettingsDetailPage.LAYOUT -> LayoutDetailPage(
-                            appearance = appearance,
-                            themeConfig = themeConfig,
-                            bromeSettings = bromeSettings,
-                            themeSettings = themeSettings,
-                            coroutineScope = coroutineScope,
-                            onBack = { activeDetailPage = null }
-                        )
-                        SettingsDetailPage.AUTO_DELETE_LANG -> AutoDeleteLangDetailPage(
-                            appearance = appearance,
-                            bromeSettings = bromeSettings,
-                            coroutineScope = coroutineScope,
-                            onConfirmAutoDelete = { msg, action ->
-                                confirmationDialogMessage = msg
-                                pendingAutoDeleteAction = action
-                            },
-                            onBack = { activeDetailPage = null }
-                        )
-                        SettingsDetailPage.DYNAMIC_ISLAND -> DynamicIslandDetailPage(
-                            bromeSettings = bromeSettings,
-                            islandSettings = islandSettings,
-                            coroutineScope = coroutineScope,
-                            onBack = { activeDetailPage = null }
-                        )
-                        null -> {}
-                    }
+                    "Restored ${result.metaCount} settings & ${result.smsCount} messages"
                 }
-            }
-
-            // Confirmation Dialog for Auto-Delete changes
-            if (confirmationDialogMessage != null && pendingAutoDeleteAction != null) {
-                AlertDialog(
-                    onDismissRequest = {
-                        confirmationDialogMessage = null
-                        pendingAutoDeleteAction = null
-                    },
-                    title = {
-                        Text("Confirm Deletion", fontFamily = BricolageFontFamily, fontWeight = FontWeight.Bold)
-                    },
-                    text = {
-                        Text(
-                            confirmationDialogMessage ?: "",
-                            fontFamily = FigtreeFontFamily,
-                            fontSize = 14.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    },
-                    confirmButton = {
-                        Button(
-                            onClick = {
-                                pendingAutoDeleteAction?.invoke()
-                                confirmationDialogMessage = null
-                                pendingAutoDeleteAction = null
-                            },
-                            shape = CircleShape
-                        ) {
-                            Text("Confirm")
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(
-                            onClick = {
-                                confirmationDialogMessage = null
-                                pendingAutoDeleteAction = null
-                            }
-                        ) {
-                            Text("Cancel")
-                        }
-                    },
-                    shape = RoundedCornerShape(24.dp)
-                )
+                BromeToast.show(context, summary)
+            } catch (_: Exception) {
+                BromeToast.show(context, "Invalid backup file")
             }
         }
     }
-}
-}
 
-// ─────────────────────────────────────────────────────────────────────────────
-// "YOUR BROME" LIVE MINI-PHONE PREVIEW CARD
-// ─────────────────────────────────────────────────────────────────────────────
+    val roleLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        simRefreshTick++
+    }
+    val phonePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        simRefreshTick++
+    }
 
-@Composable
-fun YourBromePreviewCard(
-    appearance: BromeAppearance,
-    themeConfig: ThemeConfig?,
-    modifier: Modifier = Modifier
-) {
-    val sentColor = themeConfig?.senderBubbleColor?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
-    val recColor = themeConfig?.receiverBubbleColor?.let { Color(it) } ?: MaterialTheme.colorScheme.surfaceContainerHighest
-
-    Surface(
-        shape = getTideCornerShape(0, baseRadius = appearance.cornerRadius.dp, sharpRadius = (appearance.cornerRadius * 0.33f).coerceAtMost(12f).dp, keepOneSharp = appearance.keepOneSharpCorner),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 116x168dp Live Mini-Phone Frame
-            Surface(
-                shape = RoundedCornerShape((appearance.cornerRadius * 0.6f).coerceIn(8f, 24f).dp),
-                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                shadowElevation = 4.dp,
-                modifier = Modifier.size(width = 116.dp, height = 168.dp)
-            ) {
-                BromeBackground(
-                    design = appearance.backgroundDesign,
-                    seed = appearance.backgroundSeed,
-                    washLevel = appearance.gradientWashLevel
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(8.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        // Mini Search Bar
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            modifier = Modifier.fillMaxWidth().height(16.dp)
-                        ) {
-                            Box(Modifier.padding(horizontal = 6.dp), Alignment.CenterStart) {
-                                Text(
-                                    text = appearance.searchHintText,
-                                    fontSize = 7.sp,
-                                    maxLines = 1,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        // Mini Bubbles
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .width(52.dp)
-                                    .height(18.dp)
-                                    .clip(
-                                        when (appearance.bubbleTheme) {
-                                            BubbleThemeStyle.FLAT -> RoundedCornerShape(4.dp)
-                                            BubbleThemeStyle.ROUND -> RoundedCornerShape(10.dp)
-                                            BubbleThemeStyle.OUTLINE -> RoundedCornerShape(6.dp)
-                                            else -> RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomEnd = 8.dp, bottomStart = 2.dp)
-                                        }
-                                    )
-                                    .background(
-                                        if (appearance.bubbleTheme == BubbleThemeStyle.OUTLINE) Color.Transparent
-                                        else recColor
-                                    )
-                                    .then(
-                                        if (appearance.bubbleTheme == BubbleThemeStyle.OUTLINE) Modifier.border(1.dp, themeConfig?.receiverBubbleColor?.let { Color(it) } ?: MaterialTheme.colorScheme.outline, RoundedCornerShape(6.dp)) else Modifier
-                                    )
-                            )
-
-                            Box(
-                                modifier = Modifier
-                                    .width(52.dp)
-                                    .height(18.dp)
-                                    .align(Alignment.End)
-                                    .clip(
-                                        when (appearance.bubbleTheme) {
-                                            BubbleThemeStyle.FLAT -> RoundedCornerShape(4.dp)
-                                            BubbleThemeStyle.ROUND -> RoundedCornerShape(10.dp)
-                                            BubbleThemeStyle.OUTLINE -> RoundedCornerShape(6.dp)
-                                            else -> RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomEnd = 2.dp, bottomStart = 8.dp)
-                                        }
-                                    )
-                                    .background(
-                                        if (appearance.bubbleTheme == BubbleThemeStyle.OUTLINE) Color.Transparent
-                                        else sentColor
-                                    )
-                                    .then(
-                                        if (appearance.bubbleTheme == BubbleThemeStyle.OUTLINE) Modifier.border(1.dp, sentColor, RoundedCornerShape(6.dp)) else Modifier
-                                    )
-                            )
-                        }
-
-                        // Mini Nav Pill & Mini FAB
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                modifier = Modifier
-                                    .width(68.dp)
-                                    .height((appearance.navPillHeightDp * 0.28f).dp)
-                            ) {}
-
-                            Surface(
-                                shape = RoundedCornerShape((appearance.fabSizeDp * 0.1f).dp),
-                                color = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size((appearance.fabSizeDp * 0.28f).dp)
-                            ) {}
-                        }
-                    }
-                }
+    val isDefaultSmsApp = remember(context, simRefreshTick) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_SMS) == true
+            } else {
+                Telephony.Sms.getDefaultSmsPackage(context) == context.packageName
             }
+        } catch (_: Exception) {
+            false
+        }
+    }
 
-            Spacer(modifier = Modifier.width(16.dp))
-
-            // Right Summary Lines
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Your Brome",
-                    fontFamily = BricolageFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 20.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                val items = listOf(
-                    MaterialTheme.colorScheme.primary to "Theme: ${if (themeConfig?.useDynamicColor == true) "Dynamic" else "Custom"}",
-                    MaterialTheme.colorScheme.secondary to "Font: ${appearance.typefaceStyle.name.lowercase().replaceFirstChar { it.uppercase() }}",
-                    MaterialTheme.colorScheme.tertiary to "Corners: ${appearance.cornerRadius.toInt()}dp",
-                    MaterialTheme.colorScheme.primaryContainer to "Bg: ${appearance.backgroundDesign.name.lowercase().replaceFirstChar { it.uppercase() }}"
-                )
-
-                items.forEach { (color, text) ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(vertical = 2.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(color)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = text,
-                            fontFamily = FigtreeFontFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+    val activeSimSummary = remember(context, simRefreshTick) {
+        val hasPhoneState = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+        if (!hasPhoneState) {
+            null
+        } else {
+            try {
+                val subMgr = context.getSystemService(SubscriptionManager::class.java)
+                val active = subMgr?.activeSubscriptionInfoList ?: emptyList()
+                if (active.isEmpty()) "No SIM"
+                else active.joinToString(" · ") { info ->
+                    val slot = info.simSlotIndex + 1
+                    val carrier = info.carrierName?.toString()?.takeIf { it.isNotBlank() }
+                        ?: info.displayName?.toString()?.takeIf { it.isNotBlank() }
+                        ?: "SIM $slot"
+                    "SIM $slot: $carrier"
                 }
+            } catch (_: Exception) {
+                "SIM Ready"
             }
         }
     }
-}
 
-// ─────────────────────────────────────────────────────────────────────────────
-// DETAIL PAGES
-// ─────────────────────────────────────────────────────────────────────────────
+    val currentMode = themeConfig?.themeMode ?: ThemeMode.SYSTEM
+    val useDynamic = themeConfig?.useDynamicColor ?: false
+    val isDarkNow = LocalIsDarkTheme.current
+    val baseDpi = remember(context) { context.resources.displayMetrics.densityDpi }
+    var sliderDpi by remember(appearance.dpiScale) { mutableFloatStateOf(appearance.dpiScale) }
+    val blockedCount = remember(simRefreshTick) { smsRepo.getBlockedAddresses().size }
 
-@Composable
-fun AppearanceDetailPage(
-    appearance: BromeAppearance,
-    themeConfig: ThemeConfig?,
-    bromeSettings: BromeSettings,
-    themeSettings: ThemeSettings,
-    coroutineScope: kotlinx.coroutines.CoroutineScope,
-    onBack: () -> Unit
-) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        DetailHeader(title = "Appearance", subtitle = "Bubbles, theme, font, shapes & background", onBack = onBack)
+    Box(modifier = Modifier.fillMaxSize()) {
+        BromeBackground(
+            design = appearance.backgroundDesign,
+            seed = appearance.backgroundSeed,
+            washLevel = appearance.gradientWashLevel
+        )
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
-            YourBromePreviewCard(appearance = appearance, themeConfig = themeConfig)
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Block 1: Background
-            SettingBlock(
-                title = "Background",
-                description = "Pattern and texture behind Brome",
-                icon = Icons.Rounded.Wallpaper,
-                iconShape = Sunny12Shape,
-                cardShape = rememberTideCornerShape(0)
-            ) {
-                BackgroundSettingsContent(bromeSettings, appearance, coroutineScope, isSystemInDarkTheme())
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Block 2: Font style
-            SettingBlock(
-                title = "Font style",
-                description = "Typeface and text scaling",
-                icon = Icons.Rounded.TextFields,
-                iconShape = Clover3Shape,
-                cardShape = rememberTideCornerShape(1)
-            ) {
-                FontStyleContent(bromeSettings, appearance, coroutineScope)
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Block 3: Chat Bubbles
-            SettingBlock(
-                title = "Chat bubbles",
-                description = "Colors for sent and received messages",
-                icon = Icons.Rounded.ChatBubble,
-                iconShape = Cookie8Shape,
-                cardShape = rememberTideCornerShape(2)
-            ) {
-                ChatsSettingsContent(themeConfig, themeSettings, bromeSettings, appearance, coroutineScope)
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Block 4: Theme
-            SettingBlock(
-                title = "Theme",
-                description = "Dynamic color, custom accents, light or dark",
-                icon = Icons.Rounded.ColorLens,
-                iconShape = Flower5Shape,
-                cardShape = rememberTideCornerShape(3)
-            ) {
-                if (themeConfig != null) {
-                    TideThemeSettingsContent(themeSettings, themeConfig, coroutineScope)
-                }
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Block 5: Shapes and corners
-            SettingBlock(
-                title = "Shapes and corners",
-                description = "Corner roundness and sharp corner style",
-                icon = Icons.Rounded.CropSquare,
-                iconShape = Squircle4Shape,
-                cardShape = rememberTideCornerShape(0)
-            ) {
-                ShapesCornersContent(bromeSettings, themeSettings, appearance, coroutineScope)
-            }
-            Spacer(modifier = Modifier.height(40.dp))
-        }
-    }
-}
-
-@Composable
-fun LayoutDetailPage(
-    appearance: BromeAppearance,
-    themeConfig: ThemeConfig?,
-    bromeSettings: BromeSettings,
-    themeSettings: ThemeSettings,
-    coroutineScope: kotlinx.coroutines.CoroutineScope,
-    onBack: () -> Unit
-) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        DetailHeader(title = "Layout & Sorting", subtitle = "Navigation, buttons, search hint & categories", onBack = onBack)
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-        ) {
-            YourBromePreviewCard(appearance = appearance, themeConfig = themeConfig)
-            Spacer(modifier = Modifier.height(20.dp))
-
-            // Block 1: Navigation & Buttons
-            SettingBlock(
-                title = "Navigation and buttons",
-                description = "Bottom nav pill, compose FAB, and selection bar dimensions",
-                icon = Icons.Rounded.Navigation,
-                iconShape = Cookie8Shape,
-                cardShape = rememberTideCornerShape(1)
-            ) {
-                NavigationButtonsContent(bromeSettings, appearance, coroutineScope)
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Block 2: Search Bar
-            SettingBlock(
-                title = "Search bar",
-                description = "Custom hint inside search pill",
-                icon = Icons.Rounded.Search,
-                iconShape = Flower5Shape,
-                cardShape = rememberTideCornerShape(2)
-            ) {
-                SearchBarSettingsContent(bromeSettings, appearance, coroutineScope)
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Block 3: Categories
-            SettingBlock(
-                title = "Categories",
-                description = "Toggle and recolor how messages get sorted",
-                icon = Icons.Rounded.Category,
-                iconShape = Clover3Shape,
-                cardShape = rememberTideCornerShape(3)
-            ) {
-                CategorizationSettingsContent(themeConfig, themeSettings, bromeSettings, appearance, coroutineScope)
-            }
-            Spacer(modifier = Modifier.height(40.dp))
-        }
-    }
-}
-
-@Composable
-fun AutoDeleteLangDetailPage(
-    appearance: BromeAppearance,
-    bromeSettings: BromeSettings,
-    coroutineScope: kotlinx.coroutines.CoroutineScope,
-    onConfirmAutoDelete: (String, () -> Unit) -> Unit,
-    onBack: () -> Unit
-) {
-    val context = LocalContext.current
-    Column(modifier = Modifier.fillMaxSize()) {
-        DetailHeader(title = stringResource(R.string.section_autodelete_lang), subtitle = stringResource(R.string.tile_autodelete), onBack = onBack)
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-        ) {
-            // Block 1: OTP Messages
-            SettingBlock(
-                title = stringResource(R.string.cat_otp) + " " + stringResource(R.string.nav_messages).lowercase(),
-                description = stringResource(R.string.otp_autodelete_title),
-                icon = Icons.Rounded.Timer,
-                iconShape = Clover3Shape,
-                cardShape = rememberTideCornerShape(0)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OtpAutoDeleteTime.values().map { it.label }.chunked(2).forEach { rowOpts ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            rowOpts.forEach { opt ->
-                                val isSelected = opt == appearance.otpAutoDelete.label
-                                Surface(
-                                    onClick = {
-                                        val time = OtpAutoDeleteTime.values().first { it.label == opt }
-                                        coroutineScope.launch {
-                                            bromeSettings.setOtpAutoDelete(time)
-                                            AutoDeleteManager.executeAutoDelete(context, bromeSettings, forcedOtpTime = time)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    modifier = Modifier.weight(1f).height(40.dp).pressScale()
-                                ) {
-                                    Box(Modifier.padding(horizontal = 8.dp), Alignment.Center) {
-                                        Text(AppStrings.autoDeleteLabel(opt), fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FigtreeFontFamily, color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                            if (rowOpts.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Block 2: Spam Messages
-            SettingBlock(
-                title = stringResource(R.string.spam_autodelete_title),
-                description = stringResource(R.string.spam_autodelete_desc),
-                icon = Icons.Rounded.Report,
-                iconShape = Sunny12Shape,
-                cardShape = rememberTideCornerShape(1)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SpamAutoDeleteTime.values().map { it.label }.chunked(2).forEach { rowOpts ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            rowOpts.forEach { opt ->
-                                val isSelected = opt == appearance.spamAutoDelete.label
-                                Surface(
-                                    onClick = {
-                                        val time = SpamAutoDeleteTime.values().first { it.label == opt }
-                                        coroutineScope.launch {
-                                            bromeSettings.setSpamAutoDelete(time)
-                                            AutoDeleteManager.executeAutoDelete(context, bromeSettings, forcedSpamTime = time)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    modifier = Modifier.weight(1f).height(40.dp).pressScale()
-                                ) {
-                                    Box(Modifier.padding(horizontal = 8.dp), Alignment.Center) {
-                                        Text(AppStrings.autoDeleteLabel(opt), fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FigtreeFontFamily, color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                            if (rowOpts.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Block 3: Recycle Bin
-            SettingBlock(
-                title = stringResource(R.string.recycle_bin_title),
-                description = stringResource(R.string.recycle_bin_desc),
-                icon = Icons.Rounded.DeleteSweep,
-                iconShape = Cookie8Shape,
-                cardShape = rememberTideCornerShape(2)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TrashAutoDeleteTime.values().map { it.label }.chunked(2).forEach { rowOpts ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            rowOpts.forEach { opt ->
-                                val isSelected = opt == appearance.trashAutoDelete.label
-                                Surface(
-                                    onClick = {
-                                        val time = TrashAutoDeleteTime.values().first { it.label == opt }
-                                        coroutineScope.launch {
-                                            bromeSettings.setTrashAutoDelete(time)
-                                            AutoDeleteManager.executeAutoDelete(context, bromeSettings, forcedTrashTime = time)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    modifier = Modifier.weight(1f).height(40.dp).pressScale()
-                                ) {
-                                    Box(Modifier.padding(horizontal = 8.dp), Alignment.Center) {
-                                        Text(AppStrings.autoDeleteLabel(opt), fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FigtreeFontFamily, color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                            }
-                            if (rowOpts.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = stringResource(R.string.starred_never_deleted),
-                fontSize = 12.sp,
-                fontFamily = FigtreeFontFamily,
-                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 8.dp, bottom = 16.dp)
-            )
-
-            // Block 4: Language
-            SettingBlock(
-                title = stringResource(R.string.tile_language),
-                description = stringResource(R.string.tile_language_desc),
-                icon = Icons.Rounded.Language,
-                iconShape = Cookie8Shape,
-                cardShape = rememberTideCornerShape(3)
-            ) {
-                val languages = listOf(
-                    "system" to (stringResource(R.string.lang_system) to "System default"),
-                    "en" to ("English" to "English"),
-                    "es" to ("Español" to "Spanish"),
-                    "fr" to ("Français" to "French"),
-                    "de" to ("Deutsch" to "German"),
-                    "ru" to ("Русский" to "Russian"),
-                    "pl" to ("Polski" to "Polish"),
-                    "hu" to ("Magyar" to "Hungarian"),
-                    "ar" to ("العربية" to "Arabic"),
-                    "it" to ("Italiano" to "Italian"),
-                    "pt" to ("Português" to "Portuguese")
-                )
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    languages.chunked(2).forEach { rowLangs ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            rowLangs.forEach { (code, names) ->
-                                val (nativeName, englishName) = names
-                                val isSelected = code == appearance.languageCode
-
-                                Surface(
-                                    onClick = {
-                                        coroutineScope.launch {
-                                            bromeSettings.setLanguageCode(code)
-                                            val locales = if (code == "system") LocaleListCompat.getEmptyLocaleList() else LocaleListCompat.forLanguageTags(code)
-                                            AppCompatDelegate.setApplicationLocales(locales)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                    border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                                    modifier = Modifier.weight(1f).height(56.dp).pressScale()
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                nativeName,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            if (nativeName != englishName) {
-                                                Text(
-                                                    englishName,
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-
-                                        RadioButton(
-                                            selected = isSelected,
-                                            onClick = {
-                                                coroutineScope.launch {
-                                                    bromeSettings.setLanguageCode(code)
-                                                    val locales = if (code == "system") LocaleListCompat.getEmptyLocaleList() else LocaleListCompat.forLanguageTags(code)
-                                                    AppCompatDelegate.setApplicationLocales(locales)
-                                                }
-                                            },
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                            }
-                            if (rowLangs.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(40.dp))
-        }
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// COMPONENT HELPERS
-// ─────────────────────────────────────────────────────────────────────────────
-
-@Composable
-fun DetailHeader(title: String, subtitle: String, onBack: () -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 28.dp, bottom = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Surface(
-                onClick = onBack,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.size(48.dp).pressScale()
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
-                }
-            }
-            Spacer(modifier = Modifier.width(16.dp))
-            Text(
-                text = title,
-                fontFamily = BricolageFontFamily,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 32.sp,
-                lineHeight = 38.sp,
-                letterSpacing = (-1).sp,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f)
-            )
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(subtitle, fontFamily = FigtreeFontFamily, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 64.dp))
-    }
-}
-
-@Composable
-fun TideBentoTile(
-    title: String,
-    description: String,
-    icon: ImageVector,
-    iconShape: Shape,
-    iconBg: Color,
-    iconOn: Color,
-    cardShape: Shape,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    livePreview: @Composable () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = cardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier.pressScale()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 160.dp)
-                .padding(14.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier.size(38.dp).clip(iconShape).background(iconBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(icon, contentDescription = null, tint = iconOn, modifier = Modifier.size(20.dp))
-                    }
-
-                    Icon(
-                        Icons.Rounded.ChevronRight,
-                        contentDescription = "Open",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Text(
-                    text = title,
-                    fontFamily = BricolageFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = description,
-                    fontFamily = FigtreeFontFamily,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    lineHeight = 16.sp
+            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                ExpressiveScreenHeader(
+                    eyebrow = "PERSONALIZATION & PRIVACY",
+                    title = "Settings",
+                    onBack = onBack
                 )
             }
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            livePreview()
-        }
-    }
-}
-
-@Composable
-fun SettingBlock(
-    title: String,
-    description: String,
-    icon: ImageVector,
-    iconShape: Shape,
-    cardShape: Shape,
-    controls: @Composable () -> Unit
-) {
-    Surface(
-        shape = cardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.fillMaxWidth().pressScale()
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier.size(40.dp).clip(iconShape).background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(title, fontFamily = BricolageFontFamily, fontWeight = FontWeight.Bold, fontSize = 20.sp, color = MaterialTheme.colorScheme.onSurface)
-                    Text(description, fontFamily = FigtreeFontFamily, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(16.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-            Spacer(modifier = Modifier.height(16.dp))
-
-            controls()
-        }
-    }
-}
-
-@Composable
-fun TideSettingsSectionLabel(text: String) {
-    Text(
-        text = text,
-        fontFamily = FigtreeFontFamily,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 0.3.sp,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(start = 8.dp, top = 26.dp, bottom = 10.dp)
-    )
-}
-
-@Composable
-fun ColorPickerRow(selectedColor: Int?, onColorSelected: (Int?) -> Unit) {
-    LazyRow(
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        items(robustColors) { colorInt ->
-            val isSelected = selectedColor == colorInt
-            val color = if (colorInt == null) MaterialTheme.colorScheme.primary else Color(colorInt)
-
-            Box(
+            // Horizontal Expressive Category Filter Strip
+            Row(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(color)
-                    .border(
-                        width = if (isSelected) 3.dp else 1.dp,
-                        color = if (isSelected) MaterialTheme.colorScheme.onSurface else Color.Transparent,
-                        shape = CircleShape
-                    )
-                    .clickable { onColorSelected(colorInt) },
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (colorInt == null) {
-                    Text("D", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun ChatsSettingsContent(
-    themeConfig: com.ripple.chat.data.ThemeConfig?,
-    themeSettings: ThemeSettings,
-    bromeSettings: BromeSettings,
-    appearance: BromeAppearance,
-    coroutineScope: kotlinx.coroutines.CoroutineScope
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = "Sender Bubble Color",
-            fontFamily = FigtreeFontFamily,
-            fontSize = 14.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        ColorPickerRow(
-            selectedColor = themeConfig?.senderBubbleColor,
-            onColorSelected = { color ->
-                coroutineScope.launch { themeSettings.setSenderBubbleColor(color) }
-            }
-        )
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = "Receiver Bubble Color",
-            fontFamily = FigtreeFontFamily,
-            fontSize = 14.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        ColorPickerRow(
-            selectedColor = themeConfig?.receiverBubbleColor,
-            onColorSelected = { color ->
-                coroutineScope.launch { themeSettings.setReceiverBubbleColor(color) }
-            }
-        )
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // Bubble Theme Grid (2x2 grid of 84dp preview tiles)
-        Text(
-            text = "Bubble theme",
-            fontFamily = FigtreeFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-
-        val styles = listOf(
-            BubbleThemeStyle.TIDE to "Tide",
-            BubbleThemeStyle.ROUND to "Round",
-            BubbleThemeStyle.FLAT to "Flat",
-            BubbleThemeStyle.OUTLINE to "Outline"
-        )
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            styles.chunked(2).forEach { rowStyles ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    rowStyles.forEach { (style, label) ->
-                        val isSelected = appearance.bubbleTheme == style
-                        Surface(
-                            onClick = { coroutineScope.launch { bromeSettings.setBubbleTheme(style) } },
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                            modifier = Modifier.weight(1f).height(84.dp).pressScale()
-                        ) {
-                            Column(
-                                modifier = Modifier.fillMaxSize().padding(8.dp),
-                                verticalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                // Mini received and sent bubble preview
-                                val receiverBg = themeConfig?.receiverBubbleColor?.let { Color(it) } ?: MaterialTheme.colorScheme.surfaceContainerHighest
-                                val senderBg = themeConfig?.senderBubbleColor?.let { Color(it) } ?: MaterialTheme.colorScheme.primary
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(48.dp)
-                                            .height(16.dp)
-                                            .clip(
-                                                when (style) {
-                                                    BubbleThemeStyle.FLAT -> RoundedCornerShape(5.dp)
-                                                    BubbleThemeStyle.ROUND -> RoundedCornerShape(18.dp)
-                                                    BubbleThemeStyle.OUTLINE -> RoundedCornerShape(10.dp)
-                                                    else -> RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp, bottomEnd = 10.dp, bottomStart = 4.dp)
-                                                }
-                                            )
-                                            .background(
-                                                if (style == BubbleThemeStyle.OUTLINE) Color.Transparent
-                                                else receiverBg
-                                            )
-                                            .then(
-                                                if (style == BubbleThemeStyle.OUTLINE) Modifier.border(1.5.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)) else Modifier
-                                            )
-                                    )
-
-                                    Box(
-                                        modifier = Modifier
-                                            .width(48.dp)
-                                            .height(16.dp)
-                                            .align(Alignment.End)
-                                            .clip(
-                                                when (style) {
-                                                    BubbleThemeStyle.FLAT -> RoundedCornerShape(5.dp)
-                                                    BubbleThemeStyle.ROUND -> RoundedCornerShape(18.dp)
-                                                    BubbleThemeStyle.OUTLINE -> RoundedCornerShape(10.dp)
-                                                    else -> RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp, bottomEnd = 4.dp, bottomStart = 10.dp)
-                                                }
-                                            )
-                                            .background(
-                                                if (style == BubbleThemeStyle.OUTLINE) Color.Transparent
-                                                else senderBg
-                                            )
-                                            .then(
-                                                if (style == BubbleThemeStyle.OUTLINE) Modifier.border(1.5.dp, senderBg, RoundedCornerShape(10.dp)) else Modifier
-                                            )
-                                    )
-                                }
-
-                                Text(
-                                    text = label,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FigtreeFontFamily,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun TideThemeSettingsContent(
-    themeSettings: ThemeSettings,
-    themeConfig: com.ripple.chat.data.ThemeConfig,
-    coroutineScope: kotlinx.coroutines.CoroutineScope
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text("Dynamic Color", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
-
-            Switch(
-                checked = themeConfig.useDynamicColor,
-                onCheckedChange = { checked -> coroutineScope.launch { themeSettings.setUseDynamicColor(checked) } },
-                colors = SwitchDefaults.colors(
-                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        Text("CUSTOM ACCENTS", fontFamily = FigtreeFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(modifier = Modifier.height(10.dp))
-
-        val accentColors = listOf(
-            0xFFCDF564.toInt(),
-            0xFF2196F3.toInt(),
-            0xFF9C27B0.toInt(),
-            0xFFFF8F6B.toInt()
-        )
-
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            accentColors.forEach { colorInt ->
-                val isSelected = themeConfig.customSeedColor == colorInt
-                val color = Color(colorInt)
-
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(Cookie8Shape)
-                        .background(color)
-                        .clickable { coroutineScope.launch { themeSettings.setCustomSeedColor(colorInt) } }
-                        .pressScale(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (isSelected) {
-                        Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = Color.Black, modifier = Modifier.size(20.dp))
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        Text("LIGHT OR DARK", fontFamily = FigtreeFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val modes = listOf(
-                ThemeMode.LIGHT to "Light",
-                ThemeMode.DARK to "Dark",
-                ThemeMode.SYSTEM to "System"
-            )
-
-            modes.forEach { (mode, label) ->
-                val isSelected = themeConfig.themeMode == mode
-                Surface(
-                    onClick = { coroutineScope.launch { themeSettings.setThemeMode(mode) } },
-                    shape = CircleShape,
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.height(38.dp).pressScale()
-                ) {
-                    Box(Modifier.padding(horizontal = 16.dp), Alignment.Center) {
-                        Text(label, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun FontStyleContent(
-    bromeSettings: BromeSettings,
-    appearance: BromeAppearance,
-    coroutineScope: kotlinx.coroutines.CoroutineScope
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text("Typeface", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-        Spacer(modifier = Modifier.height(10.dp))
-
-        val typefaces = listOf(
-            TypefaceStyle.TIDE to "Tide",
-            TypefaceStyle.ROUNDED to "Rounded",
-            TypefaceStyle.CLASSIC to "Classic",
-            TypefaceStyle.SERIF to "Serif",
-            TypefaceStyle.MONO to "Mono",
-            TypefaceStyle.SYSTEM to "System"
-        )
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            typefaces.chunked(2).forEach { rowTypefaces ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    rowTypefaces.forEach { (style, name) ->
-                        val isSelected = appearance.typefaceStyle == style
-                        Surface(
-                            onClick = { coroutineScope.launch { bromeSettings.setTypefaceStyle(style) } },
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                            modifier = Modifier.weight(1f).height(68.dp).pressScale()
-                        ) {
-                            val previewFonts = getAppFontFamilies(style)
-                            Column(
-                                modifier = Modifier.fillMaxSize().padding(8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Text("Aa", fontSize = 20.sp, fontWeight = FontWeight.Bold, fontFamily = previewFonts.first, color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
-                                Text(name, fontSize = 11.sp, fontFamily = previewFonts.second, color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        Text("Text size", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextSizeScale.values().forEach { scale ->
-                val isSelected = appearance.textSizeScale == scale
-                Surface(
-                    onClick = { coroutineScope.launch { bromeSettings.setTextSizeScale(scale) } },
-                    shape = CircleShape,
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.height(38.dp).pressScale()
-                ) {
-                    Box(Modifier.padding(horizontal = 16.dp), Alignment.Center) {
-                        Text(scale.label, fontSize = 13.sp, fontWeight = FontWeight.Bold, fontFamily = FigtreeFontFamily, color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Live preview line
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-        ) {
-            Text(
-                text = "The quick brown fox jumps over the lazy dog.",
-                fontSize = (14 * appearance.textSizeScale.scale).sp,
-                fontFamily = FigtreeFontFamily,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(12.dp)
-            )
-        }
-    }
-}
-
-@Composable
-fun ShapesCornersContent(
-    bromeSettings: BromeSettings,
-    themeSettings: ThemeSettings,
-    appearance: BromeAppearance,
-    coroutineScope: kotlinx.coroutines.CoroutineScope
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Corner radius", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-            Text("${appearance.cornerRadius.toInt()}dp", fontFamily = BricolageFontFamily, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.primary)
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Slider(
-            value = appearance.cornerRadius,
-            onValueChange = { radius ->
-                coroutineScope.launch {
-                    bromeSettings.setCornerRadius(radius)
-                    themeSettings.setCornerRadius(radius)
-                }
-            },
-            valueRange = 8f..40f,
-            steps = 31,
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-            )
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val presets = listOf("Sharp" to 8f, "Soft" to 20f, "Tide" to 30f, "Round" to 40f)
-            presets.forEach { (label, r) ->
-                val isSelected = appearance.cornerRadius.toInt() == r.toInt()
-                Surface(
-                    onClick = {
-                        coroutineScope.launch {
-                            bromeSettings.setCornerRadius(r)
-                            themeSettings.setCornerRadius(r)
-                        }
-                    },
-                    shape = CircleShape,
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.height(38.dp).pressScale()
-                ) {
-                    Box(Modifier.padding(horizontal = 14.dp), Alignment.Center) {
-                        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FigtreeFontFamily, color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Keep one sharp corner", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
-                Text("Cards maintain one 10dp sharp corner for Tide look", fontSize = 13.sp, fontFamily = FigtreeFontFamily, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-
-            Switch(
-                checked = appearance.keepOneSharpCorner,
-                onCheckedChange = { keep -> coroutineScope.launch { bromeSettings.setKeepOneSharpCorner(keep) } },
-                colors = SwitchDefaults.colors(
-                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            )
-        }
-    }
-}
-
-@Composable
-fun BackgroundSettingsContent(
-    bromeSettings: BromeSettings,
-    appearance: BromeAppearance,
-    coroutineScope: kotlinx.coroutines.CoroutineScope,
-    dark: Boolean
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Text("Background Design", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-        Spacer(modifier = Modifier.height(10.dp))
-
-        val designs = BackgroundDesign.values().toList()
-
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            designs.chunked(3).forEach { rowDesigns ->
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    rowDesigns.forEach { design ->
-                        val isSelected = appearance.backgroundDesign == design
-                        val isDisabled = design == BackgroundDesign.AMOLED && !dark
-
-                        Surface(
-                            onClick = {
-                                if (!isDisabled) {
-                                    coroutineScope.launch { bromeSettings.setBackgroundDesign(design) }
-                                }
-                            },
-                            shape = RoundedCornerShape(18.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                            modifier = Modifier.weight(1f).height(92.dp).pressScale()
-                        ) {
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                BromeBackground(
-                                    design = design,
-                                    seed = appearance.backgroundSeed,
-                                    washLevel = GradientWashLevel.OFF,
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxSize().padding(8.dp),
-                                        verticalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f),
-                                                modifier = Modifier.width(36.dp).height(6.dp)
-                                            ) {}
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
-                                                modifier = Modifier.width(24.dp).height(6.dp)
-                                            ) {}
-                                        }
-
-                                        Text(
-                                            text = if (isDisabled) "Dark only" else design.label,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FigtreeFontFamily,
-                                            color = if (isDisabled) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (rowDesigns.size < 3) {
-                        repeat(3 - rowDesigns.size) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // Random Design Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Random design",
-                    fontFamily = FigtreeFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
-                Text(
-                    text = "Seed ${appearance.backgroundSeed} · each shuffle draws a new arrangement",
-                    fontFamily = FigtreeFontFamily,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Surface(
-                onClick = {
-                    val newSeed = kotlin.random.Random.nextInt(1000, 9999)
-                    coroutineScope.launch { bromeSettings.setBackgroundSeed(newSeed) }
-                },
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.height(38.dp).pressScale()
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        Icons.Rounded.Shuffle,
-                        contentDescription = "Shuffle",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(16.dp)
+                SettingsCategory.entries.forEach { cat ->
+                    val isSel = selectedCategory == cat
+                    val chipBg by animateColorAsState(
+                        targetValue = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        animationSpec = ExpressiveMotion.defaultEffects(),
+                        label = "catChipBg"
                     )
-                    Text(
-                        text = "Shuffle",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FigtreeFontFamily,
-                        color = MaterialTheme.colorScheme.onPrimary
+                    val chipFg by animateColorAsState(
+                        targetValue = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        animationSpec = ExpressiveMotion.defaultEffects(),
+                        label = "catChipFg"
                     )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(20.dp))
-
-        // Gradient Wash Chip Group
-        Text(
-            text = "Gradient wash",
-            fontFamily = FigtreeFontFamily,
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GradientWashLevel.values().forEach { level ->
-                val isSelected = appearance.gradientWashLevel == level
-                Surface(
-                    onClick = {
-                        coroutineScope.launch { bromeSettings.setGradientWashLevel(level) }
-                    },
-                    shape = CircleShape,
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.height(38.dp).pressScale()
-                ) {
-                    Box(Modifier.padding(horizontal = 16.dp), Alignment.Center) {
-                        Text(
-                            text = level.label,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FigtreeFontFamily,
-                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun NavigationButtonsContent(
-    bromeSettings: BromeSettings,
-    appearance: BromeAppearance,
-    coroutineScope: kotlinx.coroutines.CoroutineScope
-) {
-    var navHeightState by remember(appearance.navPillHeightDp) { mutableStateOf(appearance.navPillHeightDp.toFloat()) }
-    var fabSizeState by remember(appearance.fabSizeDp) { mutableStateOf(appearance.fabSizeDp.toFloat()) }
-    var selectionBarScaleState by remember(appearance.selectionBarScale) { mutableStateOf(appearance.selectionBarScale) }
-
-    val themeConfig = com.ripple.chat.theme.LocalThemeConfig.current
-    val previewStrokeColor = if (themeConfig?.useDynamicColor == false && themeConfig.customSeedColor != 0) {
-        Color(themeConfig.customSeedColor)
-    } else {
-        MaterialTheme.colorScheme.primary
-    }
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        // Live Preview Box
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = "LIVE PREVIEW",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FigtreeFontFamily,
-                    letterSpacing = 0.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Mini Pill Preview
-                    val previewNavHeight = navHeightState.dp
-                    val previewItemHeight = (previewNavHeight - 12.dp).coerceAtLeast(28.dp)
-                    val previewIconSize = (previewItemHeight * 0.48f).coerceIn(14.dp, 22.dp)
-
                     Surface(
+                        onClick = { selectedCategory = cat },
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, previewStrokeColor.copy(alpha = 0.75f)),
-                        shadowElevation = 4.dp,
-                        modifier = Modifier.height(previewNavHeight)
+                        color = chipBg,
+                        modifier = Modifier.height(38.dp).pressScale()
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(width = previewItemHeight + 8.dp, height = previewItemHeight)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Message,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(previewIconSize)
-                                    )
-                                }
-                            }
-                            listOf(Icons.Rounded.Star, Icons.Rounded.Contacts, Icons.Rounded.Archive).forEach { icon ->
-                                Box(
-                                    modifier = Modifier.size(previewItemHeight),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size((previewIconSize * 0.9f).coerceAtLeast(13.dp))
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Mini FAB Preview
-                    val previewFabSize = fabSizeState.dp
-                    val previewFabCorner = previewFabSize * 0.36f
-                    val previewFabIcon = (previewFabSize * 0.40f).coerceIn(16.dp, 24.dp)
-
-                    Surface(
-                        shape = RoundedCornerShape(previewFabCorner),
-                        color = MaterialTheme.colorScheme.tertiary,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier.size(previewFabSize)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Rounded.Edit,
+                                imageVector = cat.icon,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onTertiary,
-                                modifier = Modifier.size(previewFabIcon)
+                                tint = chipFg,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .expressiveIconBounce(trigger = isSel)
+                            )
+                            Text(
+                                text = cat.label,
+                                fontFamily = FigtreeFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = chipFg
                             )
                         }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Selection Bar Mini Preview (Centered, shrinks towards center, stable height)
-                val previewScale = selectionBarScaleState
-                val previewT = ((previewScale - 0.70f) / 0.30f).coerceIn(0f, 1f)
-                val previewBarH = 38.dp
-                val previewBtnH = (20f + 6f * previewT).dp
-                val previewPillW = previewBtnH + (7f + 3f * previewT).dp
-                val previewGap = (2f + 4f * previewT).dp
-                val previewPad = (4f + 4f * previewT).dp
-                val previewIconSz = (10f + 5f * previewT).dp
-
-                Box(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, previewStrokeColor.copy(alpha = 0.75f)),
-                        shadowElevation = 3.dp,
-                        modifier = Modifier.height(previewBarH)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .padding(horizontal = previewPad, vertical = 3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(previewGap),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            listOf(
-                                Icons.Rounded.SelectAll to MaterialTheme.colorScheme.surfaceContainerHighest,
-                                Icons.Rounded.MarkEmailRead to MaterialTheme.colorScheme.surfaceContainerHighest,
-                                Icons.Rounded.StarOutline to MaterialTheme.colorScheme.surfaceContainerHighest,
-                                Icons.Rounded.Archive to MaterialTheme.colorScheme.primary,
-                                Icons.Rounded.Delete to MaterialTheme.colorScheme.errorContainer
-                            ).forEachIndexed { i, (icon, bg) ->
-                                val isPill = i == 3
-                                val tint = when (i) {
-                                    3 -> MaterialTheme.colorScheme.onPrimary
-                                    4 -> MaterialTheme.colorScheme.onErrorContainer
-                                    else -> MaterialTheme.colorScheme.onSurface
-                                }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = bg,
-                                    modifier = Modifier.size(
-                                        width = if (isPill) previewPillW else previewBtnH,
-                                        height = previewBtnH
-                                    )
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = icon,
-                                            contentDescription = null,
-                                            tint = tint,
-                                            modifier = Modifier.size(previewIconSz)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
-        }
 
-        // 1. Navigation Pill Height Slider
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "Navigation pill size",
-                fontFamily = FigtreeFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
-            )
-            val pillLabel = when {
-                navHeightState <= 50f -> "Compact"
-                navHeightState <= 58f -> "Default"
-                else -> "Large"
-            }
-            Text(
-                "${navHeightState.toInt()}dp ($pillLabel)",
-                fontFamily = FigtreeFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        Slider(
-            value = navHeightState,
-            onValueChange = {
-                navHeightState = it
-                coroutineScope.launch { bromeSettings.setNavPillHeightDp(it.toInt()) }
-            },
-            valueRange = 44f..68f,
-            modifier = Modifier.fillMaxWidth()
-        )
+            Spacer(modifier = Modifier.height(8.dp))
 
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // 2. Compose Button (FAB) Size Slider
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "Compose button size",
-                fontFamily = FigtreeFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
-            )
-            val fabLabel = when {
-                fabSizeState <= 48f -> "Small"
-                fabSizeState <= 56f -> "Default"
-                else -> "Large"
-            }
-            Text(
-                "${fabSizeState.toInt()}dp ($fabLabel)",
-                fontFamily = FigtreeFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        Slider(
-            value = fabSizeState,
-            onValueChange = {
-                fabSizeState = it
-                coroutineScope.launch { bromeSettings.setFabSizeDp(it.toInt()) }
-            },
-            valueRange = 42f..66f,
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // 3. Selection Bar Size Slider
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "Selection bar size",
-                fontFamily = FigtreeFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 14.sp
-            )
-            val scalePercent = (selectionBarScaleState * 100).toInt()
-            val scaleLabel = when {
-                selectionBarScaleState <= 0.78f -> "Compact"
-                selectionBarScaleState <= 0.90f -> "Medium"
-                else -> "Default"
-            }
-            Text(
-                "$scalePercent% ($scaleLabel)",
-                fontFamily = FigtreeFontFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.primary
-            )
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        Slider(
-            value = selectionBarScaleState,
-            onValueChange = {
-                selectionBarScaleState = it
-                coroutineScope.launch { bromeSettings.setSelectionBarScale(it) }
-            },
-            valueRange = 0.70f..1.0f,
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-}
-
-@Composable
-fun SearchBarSettingsContent(
-    bromeSettings: BromeSettings,
-    appearance: BromeAppearance,
-    coroutineScope: kotlinx.coroutines.CoroutineScope
-) {
-    var textValue by remember(appearance.searchHintText) { mutableStateOf(appearance.searchHintText) }
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        OutlinedTextField(
-            value = textValue,
-            onValueChange = {
-                if (it.length <= 30) {
-                    textValue = it
-                    coroutineScope.launch {
-                        bromeSettings.setSearchHintText(it.ifBlank { "Search messages" })
-                    }
-                }
-            },
-            singleLine = true,
-            label = { Text("Search pill hint") },
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
-        )
-
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Text(
-            text = "Shown inside the search pill on the inbox and contacts.",
-            fontSize = 12.sp,
-            fontFamily = FigtreeFontFamily,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Surface(
-            onClick = {
-                textValue = "Search messages"
-                coroutineScope.launch { bromeSettings.setSearchHintText("Search messages") }
-            },
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.height(32.dp).pressScale()
-        ) {
-            Box(Modifier.padding(horizontal = 12.dp), Alignment.Center) {
-                Text("Reset to default", fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FigtreeFontFamily, color = MaterialTheme.colorScheme.primary)
-            }
-        }
-    }
-}
-
-@Composable
-fun AutoDeleteOptionCard(
-    title: String,
-    description: String,
-    icon: ImageVector,
-    iconShape: Shape,
-    currentChoice: String,
-    options: List<String>,
-    onSelectOption: (String) -> Unit,
-    cardShape: Shape
-) {
-    Surface(
-        shape = cardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier.fillMaxWidth().pressScale()
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                Box(
-                    modifier = Modifier.size(44.dp).clip(iconShape).background(MaterialTheme.colorScheme.primary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(22.dp))
-                }
-
-                Spacer(modifier = Modifier.width(14.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(title, fontFamily = BricolageFontFamily, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = MaterialTheme.colorScheme.onSurface)
-                    Text(description, fontFamily = FigtreeFontFamily, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                options.chunked(2).forEach { rowOpts ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        rowOpts.forEach { opt ->
-                            val isSelected = opt == currentChoice
-                            Surface(
-                                onClick = { onSelectOption(opt) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                modifier = Modifier.weight(1f).height(40.dp).pressScale()
-                            ) {
-                                Box(Modifier.padding(horizontal = 8.dp), Alignment.Center) {
-                                    Text(opt, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FigtreeFontFamily, color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                        if (rowOpts.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
+                // ── 2x2 EXPRESSIVE CATEGORY HUB GRID ──
+                SettingsSectionTitle("CATEGORIES")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CategoryHubGridCard(
+                            title = "Theme Studio",
+                            subtitle = "${themeModeDisplayName(currentMode)} · ${appearance.backgroundDesign.label}",
+                            icon = Icons.Rounded.Palette,
+                            iconShape = Sunny12Shape,
+                            containerColor = if (selectedCategory == SettingsCategory.THEME_STUDIO) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = if (selectedCategory == SettingsCategory.THEME_STUDIO) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+                            isSelected = selectedCategory == SettingsCategory.THEME_STUDIO,
+                            spinIcon = true,
+                            onClick = {
+                                selectedCategory = if (selectedCategory == SettingsCategory.THEME_STUDIO) SettingsCategory.ALL else SettingsCategory.THEME_STUDIO
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        CategoryHubGridCard(
+                            title = "Display & Grid",
+                            subtitle = "${(appearance.dpiScale * 100).roundToInt()}% DPI · ${appearance.categoryGridColumns}×${appearance.categoryGridRows}",
+                            icon = Icons.Rounded.AspectRatio,
+                            iconShape = Cookie8Shape,
+                            containerColor = if (selectedCategory == SettingsCategory.DISPLAY) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = if (selectedCategory == SettingsCategory.DISPLAY) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onTertiaryContainer,
+                            isSelected = selectedCategory == SettingsCategory.DISPLAY,
+                            onClick = {
+                                selectedCategory = if (selectedCategory == SettingsCategory.DISPLAY) SettingsCategory.ALL else SettingsCategory.DISPLAY
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun LanguageSettingsCard(
-    currentLanguageCode: String,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    onSelectLanguage: (String) -> Unit,
-    cardShape: Shape
-) {
-    val languages = listOf(
-        "system" to (stringResource(R.string.lang_system) to "System default"),
-        "en" to ("English" to "English"),
-        "es" to ("Español" to "Spanish"),
-        "fr" to ("Français" to "French"),
-        "de" to ("Deutsch" to "German"),
-        "ru" to ("Русский" to "Russian"),
-        "pl" to ("Polski" to "Polish"),
-        "hu" to ("Magyar" to "Hungarian"),
-        "ar" to ("العربية" to "Arabic"),
-        "it" to ("Italiano" to "Italian"),
-        "pt" to ("Português" to "Portuguese")
-    )
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        languages.chunked(2).forEach { rowLangs ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                rowLangs.forEach { (code, names) ->
-                    val (nativeName, englishName) = names
-                    val isSelected = code == currentLanguageCode
-
-                    Surface(
-                        onClick = { onSelectLanguage(code) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
-                        modifier = Modifier.weight(1f).height(56.dp).pressScale()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(nativeName, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (nativeName != englishName) {
-                                    Text(englishName, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-
-                            RadioButton(selected = isSelected, onClick = { onSelectLanguage(code) }, modifier = Modifier.size(20.dp))
-                        }
-                    }
-                }
-                if (rowLangs.size == 1) {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun CategorizationSettingsContent(
-    themeConfig: com.ripple.chat.data.ThemeConfig?,
-    themeSettings: ThemeSettings,
-    bromeSettings: BromeSettings,
-    appearance: BromeAppearance,
-    coroutineScope: kotlinx.coroutines.CoroutineScope
-) {
-    if (themeConfig == null) return
-    val context = LocalContext.current
-    val keywordsVersion by CategoryKeywordManager.keywordsVersion.collectAsState()
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Enable Categorization", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
-                Text("Sort incoming messages into smart category tiles", fontSize = 13.sp, fontFamily = FigtreeFontFamily, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-
-            Switch(
-                checked = themeConfig.enableCategorization,
-                onCheckedChange = { checked -> coroutineScope.launch { themeSettings.setEnableCategorization(checked) } },
-                colors = SwitchDefaults.colors(
-                    checkedTrackColor = MaterialTheme.colorScheme.primary,
-                    checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            )
-        }
-
-        Spacer(modifier = Modifier.height(16.dp))
-
-        // Grid Layout: Columns & Rows
-        Text("GRID LAYOUT", fontFamily = FigtreeFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Columns selector (2 - 4)
-        Text("Columns (${appearance.categoryGridColumns})", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            (2..4).forEach { cols ->
-                val isSelected = appearance.categoryGridColumns == cols
-                Surface(
-                    onClick = { coroutineScope.launch { bromeSettings.setCategoryGridColumns(cols) } },
-                    shape = RoundedCornerShape(appearance.cornerRadius.dp),
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.height(36.dp).pressScale()
-                ) {
-                    Box(Modifier.padding(horizontal = 16.dp), Alignment.Center) {
-                        Text(
-                            "$cols Columns",
-                            fontFamily = FigtreeFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
-                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CategoryHubGridCard(
+                            title = "SMS & Safety",
+                            subtitle = if (isDefaultSmsApp) "Default SMS · Guard ${if (appearance.linkSafetyEnabled) "On" else "Off"}" else "Set Default SMS",
+                            icon = Icons.Rounded.Shield,
+                            iconShape = ExpressiveShieldBadgeShape,
+                            containerColor = if (selectedCategory == SettingsCategory.SAFETY) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = if (selectedCategory == SettingsCategory.SAFETY) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer,
+                            isSelected = selectedCategory == SettingsCategory.SAFETY,
+                            pulseIcon = true,
+                            onClick = {
+                                selectedCategory = if (selectedCategory == SettingsCategory.SAFETY) SettingsCategory.ALL else SettingsCategory.SAFETY
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        CategoryHubGridCard(
+                            title = "Backup & Lists",
+                            subtitle = "JSON Backup · $blockedCount blocked",
+                            icon = Icons.Rounded.CloudSync,
+                            iconShape = ExpressiveDiagonalLeafShape,
+                            containerColor = if (selectedCategory == SettingsCategory.BACKUP) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = if (selectedCategory == SettingsCategory.BACKUP) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            isSelected = selectedCategory == SettingsCategory.BACKUP,
+                            onClick = {
+                                selectedCategory = if (selectedCategory == SettingsCategory.BACKUP) SettingsCategory.ALL else SettingsCategory.BACKUP
+                            },
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
-            }
-        }
 
-        Spacer(modifier = Modifier.height(12.dp))
+                AnimatedContent(
+                    targetState = selectedCategory,
+                    transitionSpec = {
+                        (fadeIn(ExpressiveMotion.defaultEffects()) +
+                            scaleIn(initialScale = 0.97f, animationSpec = ExpressiveMotion.fastSpatial())) togetherWith
+                            fadeOut(ExpressiveMotion.fastEffects())
+                    },
+                    label = "settingsCategoryContent"
+                ) { activeCategory ->
+                    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                        val showAll = activeCategory == SettingsCategory.ALL
 
-        // Rows selector (1 - 3)
-        Text("Rows (${appearance.categoryGridRows})", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface)
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            (1..3).forEach { rows ->
-                val isSelected = appearance.categoryGridRows == rows
-                Surface(
-                    onClick = { coroutineScope.launch { bromeSettings.setCategoryGridRows(rows) } },
-                    shape = RoundedCornerShape(appearance.cornerRadius.dp),
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.height(36.dp).pressScale()
-                ) {
-                    Box(Modifier.padding(horizontal = 16.dp), Alignment.Center) {
-                        Text(
-                            if (rows == 1) "1 Row" else "$rows Rows",
-                            fontFamily = FigtreeFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp,
-                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            }
-        }
+                        // ── 1. INTEGRATED THEME STUDIO ──
+                        if (showAll || activeCategory == SettingsCategory.THEME_STUDIO) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SettingsSectionTitle("THEME STUDIO · COLORS & BACKDROP")
 
-        Spacer(modifier = Modifier.height(20.dp))
-
-        Text("ACTIVE CATEGORIES & KEYWORDS", fontFamily = FigtreeFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(modifier = Modifier.height(10.dp))
-
-        val allCategories = themeConfig.categoryOrder
-        val customCatsMap = remember(themeConfig.customCategories) {
-            themeConfig.customCategories.associateBy { it.id }
-        }
-        var expandedCategories by remember { mutableStateOf(setOf<String>()) }
-        var showAddCategoryDialog by remember { mutableStateOf(false) }
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            allCategories.forEachIndexed { index, catKey ->
-                val isFirst = index == 0
-                val isLast = index == allCategories.size - 1
-                val isEnabled = themeConfig.enabledCategories.contains(catKey)
-                val customCat = customCatsMap[catKey]
-                val isCustom = customCat != null
-                val catColorInt = themeConfig.categoryColors[catKey] ?: customCat?.color
-                val customIcon = customCat?.let { com.ripple.chat.theme.CategoryIcons.getIcon(it.iconName) }
-                val isUnread = catKey == "UNREAD"
-                val isExpanded = expandedCategories.contains(catKey)
-
-                val catQuad = BromeCategoryColors.getColorsForCategory(
-                    categoryKey = catKey,
-                    isDark = isSystemInDarkTheme(),
-                    customColorInt = catColorInt,
-                    customIcon = customIcon
-                )
-                val catDisplayName = customCat?.name ?: when (catKey) {
-                    "UNREAD" -> "Unread"
-                    "PERSONAL" -> "Personal"
-                    "FINANCE" -> "Transactions"
-                    "PROMOTIONS" -> "Promotions"
-                    "OTP" -> "OTP"
-                    "TICKETS" -> "Tickets"
-                    "REMINDERS" -> "Reminders"
-                    "SUBSCRIPTIONS" -> "Subscriptions"
-                    "SHOPPING" -> "Shopping"
-                    "IMPORTANT" -> "Important"
-                    "SPAM" -> "Spam"
-                    else -> catKey.lowercase().replaceFirstChar { it.uppercase() }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier.fillMaxWidth().animateContentSize()
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .then(
-                                    if (!isUnread) {
-                                        Modifier.clickable {
-                                            expandedCategories = if (isExpanded) {
-                                                expandedCategories - catKey
-                                            } else {
-                                                expandedCategories + catKey
-                                            }
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    SettingsToggleCard(
+                                        icon = Icons.Rounded.AutoAwesome,
+                                        iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        title = "Wallpaper Dynamic Colors",
+                                        subtitle = "Adapt Material You palette from wallpaper (off = Expressive Coral)",
+                                        checked = useDynamic,
+                                        itemShape = RoundedCornerShape(24.dp),
+                                        onCheckedChange = { checked ->
+                                            coroutineScope.launch { themeSettings.setUseDynamicColor(checked) }
+                                            BromeToast.show(context, if (checked) "Material You enabled" else "Custom palette enabled")
                                         }
-                                    } else Modifier
-                                )
-                                .padding(horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f, fill = false)
-                            ) {
-                                // ── ARRANGEMENT CONTROLS ──
-                                IconButton(
-                                    onClick = {
-                                        if (!isFirst) {
-                                            coroutineScope.launch { themeSettings.moveCategory(index, index - 1) }
-                                        }
-                                    },
-                                    enabled = !isFirst,
-                                    modifier = Modifier.size(26.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowUp,
-                                        contentDescription = "Move Up",
-                                        tint = if (!isFirst) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f),
-                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
 
-                                Icon(
-                                    imageVector = Icons.Rounded.Reorder,
-                                    contentDescription = "Arrangement Handle",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-
-                                IconButton(
-                                    onClick = {
-                                        if (!isLast) {
-                                            coroutineScope.launch { themeSettings.moveCategory(index, index + 1) }
-                                        }
-                                    },
-                                    enabled = !isLast,
-                                    modifier = Modifier.size(26.dp)
+                                // Theme Mode Grid (2-col Expressive cards)
+                                Surface(
+                                    shape = RoundedCornerShape(28.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = "Move Down",
-                                        tint = if (!isLast) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f),
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = "Theme Mode",
+                                            fontFamily = BricolageFontFamily,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 15.sp,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        val modes = listOf(
+                                            Triple(ThemeMode.SYSTEM, "System", Icons.Rounded.BrightnessAuto),
+                                            Triple(ThemeMode.LIGHT, "Light", Icons.Rounded.LightMode),
+                                            Triple(ThemeMode.PURE_WHITE, "Pure White", Icons.Rounded.WbSunny),
+                                            Triple(ThemeMode.DARK, "Dark", Icons.Rounded.DarkMode),
+                                            Triple(ThemeMode.AMOLED, "AMOLED", Icons.Rounded.Contrast)
+                                        )
+                                        modes.chunked(2).forEach { pair ->
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                pair.forEach { (mode, label, mIcon) ->
+                                                    val isSel = currentMode == mode
+                                                    Surface(
+                                                        onClick = { coroutineScope.launch { themeSettings.setThemeMode(mode) } },
+                                                        shape = RoundedCornerShape(18.dp),
+                                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        modifier = Modifier.weight(1f).height(46.dp).pressScale()
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.padding(horizontal = 12.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = mIcon,
+                                                                contentDescription = null,
+                                                                tint = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.size(18.dp).expressiveIconBounce(trigger = isSel)
+                                                            )
+                                                            Text(
+                                                                text = label,
+                                                                fontFamily = FigtreeFontFamily,
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 12.sp,
+                                                                maxLines = 1,
+                                                                color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
                                 }
 
-                                Spacer(modifier = Modifier.width(6.dp))
-
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(catQuad.accent)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = catDisplayName,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FigtreeFontFamily,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                if (isCustom) {
-                                    IconButton(
-                                        onClick = {
-                                            coroutineScope.launch {
-                                                themeSettings.removeCustomCategory(catKey)
-                                                com.ripple.chat.ui.components.BromeToast.show(context, "Removed '$catDisplayName'")
-                                            }
-                                        },
-                                        modifier = Modifier.size(28.dp)
+                                // Custom App Accent Color Wheel + Swatch Grid (when dynamic is off)
+                                if (!useDynamic && themeConfig != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(28.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Delete,
-                                            contentDescription = "Delete Category",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-
-                                Checkbox(
-                                    checked = isEnabled,
-                                    onCheckedChange = { checked ->
-                                        val updated = if (checked) themeConfig.enabledCategories + catKey else themeConfig.enabledCategories - catKey
-                                        coroutineScope.launch { themeSettings.setEnabledCategories(updated) }
-                                    }
-                                )
-
-                                if (!isUnread) {
-                                    val rotation by animateFloatAsState(if (isExpanded) 180f else 0f, label = "catArrow")
-                                    IconButton(
-                                        onClick = {
-                                            expandedCategories = if (isExpanded) {
-                                                expandedCategories - catKey
-                                            } else {
-                                                expandedCategories + catKey
-                                            }
-                                        },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                                            contentDescription = if (isExpanded) "Collapse" else "Expand",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.rotate(rotation)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if (!isUnread) {
-                            AnimatedVisibility(visible = isExpanded) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
-                                ) {
-                                    HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        modifier = Modifier.padding(bottom = 10.dp)
-                                    )
-
-                                    if (catKey == "PERSONAL") {
-                                        Text(
-                                            text = "CONTACTS ONLY",
-                                            fontFamily = FigtreeFontFamily,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            letterSpacing = 0.5.sp
-                                        )
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "Messages from numbers saved in your device's contacts will automatically appear in this category.",
-                                            fontSize = 13.sp,
-                                            fontFamily = FigtreeFontFamily,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    } else {
-                                        // Default Keywords
-                                        val defaultKeywords = remember(catKey, customCat) {
-                                            customCat?.defaultKeywords ?: CategoryKeywordManager.getDefaultKeywords(catKey)
-                                        }
-
-                                        Text(
-                                            text = "DEFAULT KEYWORDS",
-                                            fontFamily = FigtreeFontFamily,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            letterSpacing = 0.5.sp
-                                        )
-                                        Spacer(modifier = Modifier.height(6.dp))
-
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            modifier = Modifier.fillMaxWidth()
+                                        Column(
+                                            modifier = Modifier.padding(16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
                                         ) {
-                                            defaultKeywords.forEach { kw ->
-                                                Surface(
-                                                    shape = CircleShape,
-                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("Accent Seed Color", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
-                                                    Text(
-                                                        text = kw,
-                                                        fontSize = 11.sp,
-                                                        fontFamily = FigtreeFontFamily,
-                                                        fontWeight = FontWeight.Medium,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                    val hexTag = String.format("#%06X", 0xFFFFFF and themeConfig!!.customSeedColor)
+                                                    Surface(
+                                                        onClick = { colorPickerTarget = "seed" },
+                                                        shape = CircleShape,
+                                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        modifier = Modifier.height(28.dp).pressScale()
+                                                    ) {
+                                                        Box(modifier = Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                                                            Text(hexTag, fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface)
+                                                        }
+                                                    }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(28.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color(themeConfig!!.customSeedColor))
+                                                            .clickable { colorPickerTarget = "seed" }
                                                     )
                                                 }
                                             }
-                                        }
-
-                                        // Custom Keywords (if any)
-                                        val customKeywords = remember(catKey, keywordsVersion) {
-                                            CategoryKeywordManager.getUserCustomKeywords(context, catKey)
-                                        }
-
-                                        if (customKeywords.isNotEmpty()) {
-                                            Spacer(modifier = Modifier.height(10.dp))
-                                            Text(
-                                                text = "CUSTOM SAVED KEYWORDS",
-                                                fontFamily = FigtreeFontFamily,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.secondary,
-                                                letterSpacing = 0.5.sp
+                                            ColorWheel(
+                                                modifier = Modifier.size(210.dp),
+                                                onColorSelected = { colorInt ->
+                                                    coroutineScope.launch { themeSettings.setCustomSeedColor(colorInt) }
+                                                }
                                             )
-                                            Spacer(modifier = Modifier.height(6.dp))
-
-                                            FlowRow(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                                modifier = Modifier.fillMaxWidth()
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                customKeywords.forEach { kw ->
+                                                listOf(
+                                                    0xFFE85D3F.toInt() to "Coral",
+                                                    0xFF00698B.toInt() to "Teal",
+                                                    0xFF2F855A.toInt() to "Sage",
+                                                    0xFF6B3FD4.toInt() to "Iris",
+                                                    0xFFE6C36A.toInt() to "Gold",
+                                                    0xFFC53030.toInt() to "Crimson"
+                                                ).forEach { (colInt, name) ->
+                                                    val active = themeConfig!!.customSeedColor == colInt
                                                     Surface(
+                                                        onClick = { coroutineScope.launch { themeSettings.setCustomSeedColor(colInt) } },
                                                         shape = CircleShape,
-                                                        color = MaterialTheme.colorScheme.primaryContainer
+                                                        color = Color(colInt),
+                                                        border = if (active) BorderStroke(2.dp, MaterialTheme.colorScheme.onSurface) else null,
+                                                        modifier = Modifier.height(34.dp).pressScale()
                                                     ) {
-                                                        Row(
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = kw,
-                                                                fontSize = 11.sp,
-                                                                fontFamily = FigtreeFontFamily,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                                                            )
-                                                            Spacer(modifier = Modifier.width(2.dp))
-                                                            IconButton(
-                                                                onClick = {
-                                                                    CategoryKeywordManager.removeKeyword(context, catKey, kw)
-                                                                    com.ripple.chat.ui.components.BromeToast.show(context, "Removed '$kw'")
-                                                                },
-                                                                modifier = Modifier.size(20.dp)
-                                                            ) {
-                                                                Icon(
-                                                                    imageVector = Icons.Rounded.Close,
-                                                                    contentDescription = "Remove keyword",
-                                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                                    modifier = Modifier.size(12.dp)
-                                                                )
-                                                            }
+                                                        Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                                            Text(name, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White)
                                                         }
                                                     }
                                                 }
                                             }
                                         }
+                                    }
+                                }
 
-                                        Spacer(modifier = Modifier.height(12.dp))
-
-                                        // Add Custom Keyword Text Field + Save Button
-                                        var inputKeyword by remember { mutableStateOf("") }
+                                // Background Design Presets 3-Column Visual Grid
+                                Surface(
+                                    shape = RoundedCornerShape(28.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            OutlinedTextField(
-                                                value = inputKeyword,
-                                                onValueChange = { inputKeyword = it },
-                                                placeholder = { Text("Add custom keyword...", fontSize = 12.sp, fontFamily = FigtreeFontFamily) },
-                                                singleLine = true,
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.weight(1f).height(48.dp),
-                                                colors = OutlinedTextFieldDefaults.colors(
-                                                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                                                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                                                )
-                                            )
-
-                                            Button(
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Background Design Presets", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                                Text("Tap a pattern preset or shuffle geometry seed", fontFamily = FigtreeFontFamily, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Surface(
                                                 onClick = {
-                                                    val trimmed = inputKeyword.trim().lowercase()
-                                                    if (trimmed.isBlank()) return@Button
+                                                    seedShuffleTick++
+                                                    val nextSeed = (1000..9999).random()
+                                                    coroutineScope.launch { bromeSettings.setBackgroundSeed(nextSeed) }
+                                                    BromeToast.show(context, "Pattern seed #$nextSeed")
+                                                },
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                modifier = Modifier.height(34.dp).pressScale()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Shuffle,
+                                                        contentDescription = "Shuffle",
+                                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        modifier = Modifier.size(15.dp).expressiveIconBounce(trigger = seedShuffleTick)
+                                                    )
+                                                    Text("Shuffle", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                                                }
+                                            }
+                                        }
 
-                                                    val conflict = CategoryKeywordManager.findConflictCategory(context, catKey, trimmed)
-                                                    if (conflict != null) {
-                                                        com.ripple.chat.ui.components.BromeToast.show(
-                                                            context,
-                                                            "Conflicts with ${conflict.lowercase().replaceFirstChar { it.uppercase() }}"
-                                                        )
-                                                        return@Button
+                                        BackgroundDesign.entries.chunked(3).forEach { rowDesigns ->
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                rowDesigns.forEach { bg ->
+                                                    val isSel = appearance.backgroundDesign == bg
+                                                    Surface(
+                                                        onClick = { coroutineScope.launch { bromeSettings.setBackgroundDesign(bg) } },
+                                                        shape = RoundedCornerShape(18.dp),
+                                                        color = if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        border = if (isSel) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null,
+                                                        modifier = Modifier.weight(1f).pressScale()
+                                                    ) {
+                                                        Column(
+                                                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = backgroundPresetIcon(bg),
+                                                                contentDescription = bg.label,
+                                                                tint = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.size(20.dp).expressiveIconBounce(trigger = isSel)
+                                                            )
+                                                            Text(
+                                                                text = bg.label,
+                                                                fontFamily = FigtreeFontFamily,
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 11.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                color = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                                            )
+                                                        }
                                                     }
+                                                }
+                                                repeat(3 - rowDesigns.size) { Spacer(modifier = Modifier.weight(1f)) }
+                                            }
+                                        }
 
-                                                    if (CategoryKeywordManager.existsInCurrentCategory(context, catKey, trimmed)) {
-                                                        com.ripple.chat.ui.components.BromeToast.show(
-                                                            context,
-                                                            "Keyword already exists"
-                                                        )
-                                                        return@Button
+                                        Text("Gradient Wash", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            GradientWashLevel.entries.forEach { wash ->
+                                                val isSel = appearance.gradientWashLevel == wash
+                                                Surface(
+                                                    onClick = { coroutineScope.launch { bromeSettings.setGradientWashLevel(wash) } },
+                                                    shape = CircleShape,
+                                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    modifier = Modifier.weight(1f).height(34.dp).pressScale()
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Text(wash.label, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
                                                     }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
 
-                                                    val added = CategoryKeywordManager.addKeyword(context, catKey, trimmed)
-                                                    if (added) {
-                                                        com.ripple.chat.ui.components.BromeToast.show(
-                                                            context,
-                                                            "Saved '$trimmed'"
-                                                        )
-                                                        inputKeyword = ""
+                                // Chat Bubble Colors, Style, Typography & Corner Roundness
+                                if (themeConfig != null) {
+                                    val bubbleSwatches = listOf(
+                                        null to "Default",
+                                        0xFF9C4136.toInt() to "Terracotta",
+                                        0xFF2B6CB0.toInt() to "Ocean",
+                                        0xFF2F855A.toInt() to "Sage",
+                                        0xFF6B46C1.toInt() to "Plum",
+                                        0xFFB7791F.toInt() to "Amber"
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(28.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            Text("Chat Bubbles & Typeface", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+
+                                            Text("Sent Bubble Color", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Row(
+                                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                bubbleSwatches.forEach { (colInt, _) ->
+                                                    val isSel = themeConfig!!.senderBubbleColor == colInt
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(34.dp)
+                                                            .clip(CircleShape)
+                                                            .background(colInt?.let { Color(it) } ?: MaterialTheme.colorScheme.primaryContainer)
+                                                            .clickable { coroutineScope.launch { themeSettings.setSenderBubbleColor(colInt) } }
+                                                            .pressScale(),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        if (isSel) Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(16.dp))
+                                                    }
+                                                }
+                                                val customSenderSel = themeConfig!!.senderBubbleColor != null && bubbleSwatches.none { it.first == themeConfig!!.senderBubbleColor }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (customSenderSel) Color(themeConfig!!.senderBubbleColor!!) else MaterialTheme.colorScheme.surfaceContainerHigh)
+                                                        .clickable { colorPickerTarget = "sender" }
+                                                        .pressScale(),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Colorize,
+                                                        contentDescription = "Custom Sent Bubble Color",
+                                                        tint = if (customSenderSel) Color.White else MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(17.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Text("Received Bubble Color", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Row(
+                                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                bubbleSwatches.forEach { (colInt, _) ->
+                                                    val isSel = themeConfig!!.receiverBubbleColor == colInt
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(34.dp)
+                                                            .clip(CircleShape)
+                                                            .background(colInt?.let { Color(it) } ?: MaterialTheme.colorScheme.surfaceContainerHigh)
+                                                            .clickable { coroutineScope.launch { themeSettings.setReceiverBubbleColor(colInt) } }
+                                                            .pressScale(),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        if (isSel) Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(16.dp))
+                                                    }
+                                                }
+                                                val customRecvSel = themeConfig!!.receiverBubbleColor != null && bubbleSwatches.none { it.first == themeConfig!!.receiverBubbleColor }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(34.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (customRecvSel) Color(themeConfig!!.receiverBubbleColor!!) else MaterialTheme.colorScheme.surfaceContainerHigh)
+                                                        .clickable { colorPickerTarget = "receiver" }
+                                                        .pressScale(),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Colorize,
+                                                        contentDescription = "Custom Received Bubble Color",
+                                                        tint = if (customRecvSel) Color.White else MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(17.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Text("Bubble Style", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                BubbleThemeStyle.entries.forEach { bs ->
+                                                    val isSel = appearance.bubbleTheme == bs
+                                                    Surface(
+                                                        onClick = { coroutineScope.launch { bromeSettings.setBubbleTheme(bs) } },
+                                                        shape = CircleShape,
+                                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        modifier = Modifier.weight(1f).height(34.dp).pressScale()
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Text(bs.name.lowercase().replaceFirstChar { it.uppercase() }, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Text("Typeface Style", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            TypefaceStyle.entries.chunked(3).forEach { rowTf ->
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    rowTf.forEach { tf ->
+                                                        val isSel = appearance.typefaceStyle == tf
+                                                        Surface(
+                                                            onClick = { coroutineScope.launch { bromeSettings.setTypefaceStyle(tf) } },
+                                                            shape = CircleShape,
+                                                            color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                            modifier = Modifier.weight(1f).height(34.dp).pressScale()
+                                                        ) {
+                                                            Box(contentAlignment = Alignment.Center) {
+                                                                Text(tf.name.lowercase().replaceFirstChar { it.uppercase() }, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                            }
+                                                        }
+                                                    }
+                                                    repeat(3 - rowTf.size) { Spacer(modifier = Modifier.weight(1f)) }
+                                                }
+                                            }
+
+                                            var sliderRadius by remember(appearance.cornerRadius) { mutableFloatStateOf(appearance.cornerRadius) }
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("Corner Roundness", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                Text("${sliderRadius.roundToInt()}dp", fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                            }
+                                            Slider(
+                                                value = sliderRadius,
+                                                onValueChange = { sliderRadius = it },
+                                                onValueChangeFinished = {
+                                                    val r = sliderRadius.roundToInt().toFloat()
+                                                    sliderRadius = r
+                                                    coroutineScope.launch {
+                                                        bromeSettings.setCornerRadius(r)
+                                                        themeSettings.setCornerRadius(r)
                                                     }
                                                 },
-                                                shape = RoundedCornerShape(10.dp),
-                                                modifier = Modifier.height(48.dp)
+                                                valueRange = 8f..36f
+                                            )
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("Sharp Tailed Card Corner", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                    Text("Keep one expressive corner sharper on cards", fontFamily = FigtreeFontFamily, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                Switch(
+                                                    checked = appearance.keepOneSharpCorner,
+                                                    onCheckedChange = { coroutineScope.launch { bromeSettings.setKeepOneSharpCorner(it) } }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Custom Categories & Chip Arrangement + Unique Keywords Studio
+                                    Surface(
+                                        shape = RoundedCornerShape(28.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        val cfg = themeConfig!!
+                                        val customMap = remember(cfg.customCategories) { cfg.customCategories.associateBy { it.id } }
+                                        val orderedAllCats = remember(cfg.categoryOrder, cfg.customCategories) {
+                                            (cfg.categoryOrder + cfg.customCategories.map { it.id }).distinct()
+                                        }
+                                        val editableKeywordCats = remember(orderedAllCats) {
+                                            (orderedAllCats.filter { it != "UNREAD" } + listOf("PERSONAL")).distinct()
+                                        }
+                                        var selectedKwCat by remember(editableKeywordCats) {
+                                            mutableStateOf(editableKeywordCats.firstOrNull() ?: "FINANCE")
+                                        }
+                                        var newKeywordInput by remember { mutableStateOf("") }
+                                        var keywordConflictMsg by remember { mutableStateOf<String?>(null) }
+                                        val activeKeywordsForSelected = remember(selectedKwCat, keywordsVersion, cfg.customCategories) {
+                                            CategoryKeywordManager.getKeywords(context, selectedKwCat)
+                                        }
+
+                                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("Category Chips & Keywords", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                                    Text("Drag handles to reorder · toggle, delete, or assign unique keywords", fontFamily = FigtreeFontFamily, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                FilledTonalButton(
+                                                    onClick = { showAddCategoryDialog = true },
+                                                    modifier = Modifier.height(34.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("New", fontSize = 12.sp)
+                                                }
+                                            }
+
+                                            // Drag-and-Drop Category Chip Reordering, Enable & Delete Controls
+                                            val haptic = LocalHapticFeedback.current
+                                            val density = LocalDensity.current
+                                            val spacingPx = remember(density) { with(density) { 6.dp.toPx() } }
+                                            var localOrder by remember(orderedAllCats) { mutableStateOf(orderedAllCats) }
+                                            var draggingCatId by remember { mutableStateOf<String?>(null) }
+                                            var dragDeltaY by remember { mutableFloatStateOf(0f) }
+                                            var slotHeightPx by remember { mutableFloatStateOf(140f) }
+
+                                            LaunchedEffect(orderedAllCats) {
+                                                if (draggingCatId == null) {
+                                                    localOrder = orderedAllCats
+                                                }
+                                            }
+
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                localOrder.forEach { catId ->
+                                                    key(catId) {
+                                                        val customCat = customMap[catId]
+                                                        val isEnabled = catId in cfg.enabledCategories
+                                                        val displayLabel = customCat?.name ?: AppStrings.categoryName(catId)
+                                                        val isDragging = draggingCatId == catId
+
+                                                        Surface(
+                                                            shape = RoundedCornerShape(16.dp),
+                                                            color = if (isDragging) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                            shadowElevation = if (isDragging) 8.dp else 0.dp,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .zIndex(if (isDragging) 10f else 0f)
+                                                                .onSizeChanged { sz ->
+                                                                    val total = sz.height + spacingPx
+                                                                    if (total > 20f) slotHeightPx = total
+                                                                }
+                                                                .graphicsLayer {
+                                                                    translationY = if (isDragging) dragDeltaY else 0f
+                                                                    val s = if (isDragging) 1.02f else 1f
+                                                                    scaleX = s
+                                                                    scaleY = s
+                                                                }
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                            ) {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .size(34.dp)
+                                                                        .clip(RoundedCornerShape(10.dp))
+                                                                        .pointerInput(catId) {
+                                                                            detectDragGestures(
+                                                                                onDragStart = {
+                                                                                    draggingCatId = catId
+                                                                                    dragDeltaY = 0f
+                                                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                                },
+                                                                                onDrag = { change, dragAmount ->
+                                                                                    change.consume()
+                                                                                    dragDeltaY += dragAmount.y
+                                                                                    val curIdx = localOrder.indexOf(catId)
+                                                                                    val threshold = (slotHeightPx * 0.55f).coerceAtLeast(30f)
+                                                                                    if (curIdx >= 0) {
+                                                                                        if (dragDeltaY > threshold && curIdx < localOrder.lastIndex) {
+                                                                                            val updated = localOrder.toMutableList()
+                                                                                            updated.removeAt(curIdx)
+                                                                                            updated.add(curIdx + 1, catId)
+                                                                                            localOrder = updated
+                                                                                            dragDeltaY -= slotHeightPx
+                                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                                        } else if (dragDeltaY < -threshold && curIdx > 0) {
+                                                                                            val updated = localOrder.toMutableList()
+                                                                                            updated.removeAt(curIdx)
+                                                                                            updated.add(curIdx - 1, catId)
+                                                                                            localOrder = updated
+                                                                                            dragDeltaY += slotHeightPx
+                                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                                        }
+                                                                                    }
+                                                                                },
+                                                                                onDragEnd = {
+                                                                                    val finalOrder = localOrder.toList()
+                                                                                    draggingCatId = null
+                                                                                    dragDeltaY = 0f
+                                                                                    coroutineScope.launch { themeSettings.setCategoryOrder(finalOrder) }
+                                                                                },
+                                                                                onDragCancel = {
+                                                                                    draggingCatId = null
+                                                                                    dragDeltaY = 0f
+                                                                                    localOrder = orderedAllCats
+                                                                                }
+                                                                            )
+                                                                        },
+                                                                    contentAlignment = Alignment.Center
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Rounded.DragIndicator,
+                                                                        contentDescription = "Drag to reorder",
+                                                                        tint = if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                        modifier = Modifier.size(20.dp)
+                                                                    )
+                                                                }
+                                                                if (customCat != null) {
+                                                                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(Color(customCat.color)))
+                                                                }
+                                                                Text(
+                                                                    text = displayLabel,
+                                                                    fontFamily = FigtreeFontFamily,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    fontSize = 13.sp,
+                                                                    color = if (isEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    modifier = Modifier.weight(1f)
+                                                                )
+                                                                Switch(
+                                                                    checked = isEnabled,
+                                                                    onCheckedChange = { on ->
+                                                                        coroutineScope.launch { themeSettings.setCategoryEnabled(catId, on) }
+                                                                    }
+                                                                )
+                                                                if (customCat != null || catId !in setOf("UNREAD")) {
+                                                                    IconButton(
+                                                                        onClick = {
+                                                                            coroutineScope.launch { themeSettings.deleteCategoryChip(catId, isCustom = customCat != null) }
+                                                                            BromeToast.show(context, if (customCat != null) "Deleted ${customCat.name}" else "Removed $displayLabel chip")
+                                                                        },
+                                                                        modifier = Modifier.size(30.dp)
+                                                                    ) {
+                                                                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.End
+                                            ) {
+                                                TextButton(
+                                                    onClick = {
+                                                        coroutineScope.launch { themeSettings.resetDefaultCategories() }
+                                                        BromeToast.show(context, "Restored default category chips")
+                                                    }
+                                                ) {
+                                                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("Reset Default Chips", fontSize = 12.sp)
+                                                }
+                                            }
+
+                                            HorizontalDivider()
+
+                                            Text("Category Auto-Move Keywords", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                                            Text("Incoming & synced messages containing these words move here automatically. Keywords cannot repeat across categories.", fontFamily = FigtreeFontFamily, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                editableKeywordCats.forEach { cid ->
+                                                    val label = customMap[cid]?.name ?: AppStrings.categoryName(cid)
+                                                    val isSel = selectedKwCat == cid
+                                                    Surface(
+                                                        onClick = {
+                                                            selectedKwCat = cid
+                                                            keywordConflictMsg = null
+                                                        },
+                                                        shape = CircleShape,
+                                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        modifier = Modifier.height(32.dp).pressScale()
+                                                    ) {
+                                                        Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                                            Text(label, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Existing Keywords Chips
+                                            if (activeKeywordsForSelected.isNotEmpty()) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    activeKeywordsForSelected.forEach { kw ->
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                                            modifier = Modifier.height(30.dp)
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 10.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                            ) {
+                                                                Text(kw, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                                                                Icon(
+                                                                    Icons.Rounded.Close,
+                                                                    contentDescription = "Remove",
+                                                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                                    modifier = Modifier
+                                                                        .size(14.dp)
+                                                                        .clickable {
+                                                                            CategoryKeywordManager.removeKeyword(context, selectedKwCat, kw)
+                                                                        }
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                Text("No keywords yet for this category.", fontFamily = FigtreeFontFamily, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+
+                                            OutlinedTextField(
+                                                value = newKeywordInput,
+                                                onValueChange = {
+                                                    newKeywordInput = it
+                                                    keywordConflictMsg = null
+                                                },
+                                                label = { Text("Add keyword to ${customMap[selectedKwCat]?.name ?: AppStrings.categoryName(selectedKwCat)}") },
+                                                singleLine = true,
+                                                isError = keywordConflictMsg != null,
+                                                trailingIcon = {
+                                                    TextButton(
+                                                        onClick = {
+                                                            when (val res = CategoryKeywordManager.addKeywordUnique(context, selectedKwCat, newKeywordInput)) {
+                                                                is CategoryKeywordManager.KeywordAssignResult.Added -> {
+                                                                    BromeToast.show(context, "Added \"$newKeywordInput\" — messages updated")
+                                                                    newKeywordInput = ""
+                                                                    keywordConflictMsg = null
+                                                                }
+                                                                is CategoryKeywordManager.KeywordAssignResult.AlreadyInCategory -> {
+                                                                    keywordConflictMsg = "Keyword is already in this category"
+                                                                }
+                                                                is CategoryKeywordManager.KeywordAssignResult.Conflict -> {
+                                                                    val otherName = customMap[res.existingCategory]?.name
+                                                                        ?: res.existingCategory.lowercase().replaceFirstChar { it.uppercase() }
+                                                                    keywordConflictMsg = "\"${newKeywordInput.trim()}\" is already used in $otherName"
+                                                                }
+                                                                is CategoryKeywordManager.KeywordAssignResult.Blank -> {
+                                                                    keywordConflictMsg = "Enter a keyword first"
+                                                                }
+                                                            }
+                                                        }
+                                                    ) { Text("Add") }
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            if (keywordConflictMsg != null) {
+                                                Text(
+                                                    text = keywordConflictMsg!!,
+                                                    fontFamily = FigtreeFontFamily,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── 2. DISPLAY & LAYOUT GRID ──
+                        if (showAll || activeCategory == SettingsCategory.DISPLAY) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SettingsSectionTitle("DISPLAY SCALING & LAYOUT")
+
+                                // DPI Scale Card
+                                Surface(
+                                    shape = RoundedCornerShape(28.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Display Scaling (DPI)", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                                Text("Adjust overall UI density across the app", fontFamily = FigtreeFontFamily, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                                                val pct = (sliderDpi * 100).roundToInt()
+                                                val effectiveDpi = (baseDpi * sliderDpi).roundToInt()
+                                                Text(
+                                                    text = "$pct% · ${effectiveDpi}dpi",
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
+                                        Slider(
+                                            value = sliderDpi,
+                                            onValueChange = { sliderDpi = it },
+                                            onValueChangeFinished = {
+                                                val snapped = (sliderDpi * 20f).roundToInt() / 20f
+                                                sliderDpi = snapped
+                                                coroutineScope.launch { bromeSettings.setDpiScale(snapped) }
+                                            },
+                                            valueRange = 0.75f..1.35f,
+                                            steps = 11
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            listOf(0.85f to "Compact", 1.00f to "100%", 1.14f to "Comfort", 1.25f to "Large").forEach { (preset, label) ->
+                                                val isSel = kotlin.math.abs(appearance.dpiScale - preset) < 0.02f
+                                                Surface(
+                                                    onClick = {
+                                                        sliderDpi = preset
+                                                        coroutineScope.launch { bromeSettings.setDpiScale(preset) }
+                                                    },
+                                                    shape = CircleShape,
+                                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    modifier = Modifier.weight(1f).height(34.dp).pressScale()
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Text(label, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Message List Scroll Animation Selector Card
+                                Surface(
+                                    shape = RoundedCornerShape(28.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("Message List Scroll Animation", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                        Text("Choose how message rows animate while scrolling lists across the app", fontFamily = FigtreeFontFamily, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        ListScrollAnimation.entries.chunked(2).forEach { rowAnims ->
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                rowAnims.forEach { animOpt ->
+                                                    val isSel = appearance.listScrollAnimation == animOpt
+                                                    Surface(
+                                                        onClick = {
+                                                            coroutineScope.launch { bromeSettings.setListScrollAnimation(animOpt) }
+                                                            BromeToast.show(context, "Scroll style: ${animOpt.label}")
+                                                        },
+                                                        shape = RoundedCornerShape(18.dp),
+                                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        modifier = Modifier.weight(1f).pressScale()
+                                                    ) {
+                                                        Column(
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = animOpt.label,
+                                                                fontFamily = BricolageFontFamily,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                fontSize = 13.sp,
+                                                                color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                                            )
+                                                            Text(
+                                                                text = animOpt.subtitle,
+                                                                fontFamily = FigtreeFontFamily,
+                                                                fontSize = 11.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                color = if (isSel) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                if (rowAnims.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 2-Column Layout Preferences Grid
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    // Text Size tile
+                                    Surface(
+                                        shape = RoundedCornerShape(24.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text("Text Size", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                                            TextSizeScale.entries.forEach { scaleOption ->
+                                                val isSel = appearance.textSizeScale == scaleOption
+                                                Surface(
+                                                    onClick = { coroutineScope.launch { bromeSettings.setTextSizeScale(scaleOption) } },
+                                                    shape = CircleShape,
+                                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    modifier = Modifier.fillMaxWidth().height(32.dp).pressScale()
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Text(scaleOption.label, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Category Grid Size tile
+                                    Surface(
+                                        shape = RoundedCornerShape(24.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text("Category Grid", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                                            listOf(2 to 2, 3 to 2, 4 to 2).forEach { (cols, rows) ->
+                                                val isSel = appearance.categoryGridColumns == cols && appearance.categoryGridRows == rows
+                                                Surface(
+                                                    onClick = {
+                                                        coroutineScope.launch {
+                                                            bromeSettings.setCategoryGridColumns(cols)
+                                                            bromeSettings.setCategoryGridRows(rows)
+                                                        }
+                                                    },
+                                                    shape = CircleShape,
+                                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    modifier = Modifier.fillMaxWidth().height(32.dp).pressScale()
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Text("${cols}×${rows} Chips", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Navigation Pill, FAB Size & Search Hint
+                                Surface(
+                                    shape = RoundedCornerShape(28.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("Navigation Bar & Search", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text("Pill Height", fontFamily = FigtreeFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                NavPillHeight.entries.forEach { np ->
+                                                    val isSel = appearance.navPillHeight == np
+                                                    Surface(
+                                                        onClick = { coroutineScope.launch { bromeSettings.setNavPillHeight(np) } },
+                                                        shape = CircleShape,
+                                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        modifier = Modifier.fillMaxWidth().height(30.dp).pressScale()
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Text(np.name.lowercase().replaceFirstChar { it.uppercase() }, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text("Compose FAB", fontFamily = FigtreeFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                FabSize.entries.forEach { fs ->
+                                                    val isSel = appearance.fabSize == fs
+                                                    Surface(
+                                                        onClick = { coroutineScope.launch { bromeSettings.setFabSize(fs) } },
+                                                        shape = CircleShape,
+                                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        modifier = Modifier.fillMaxWidth().height(30.dp).pressScale()
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Text(fs.name.lowercase().replaceFirstChar { it.uppercase() }, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        var hintDraft by remember(appearance.searchHintText) { mutableStateOf(appearance.searchHintText) }
+                                        OutlinedTextField(
+                                            value = hintDraft,
+                                            onValueChange = { hintDraft = it.take(30) },
+                                            label = { Text("Inbox Search Hint") },
+                                            singleLine = true,
+                                            trailingIcon = {
+                                                TextButton(onClick = {
+                                                    coroutineScope.launch { bromeSettings.setSearchHintText(hintDraft.ifBlank { "Search messages" }) }
+                                                    BromeToast.show(context, "Search hint updated")
+                                                }) { Text("Save") }
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── 3. SMS, SIM & SMART PROTECTION ──
+                        if (showAll || activeCategory == SettingsCategory.SAFETY) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SettingsSectionTitle("SMS, DUAL SIM & SMART PROTECTION")
+
+                                val verifiedTint = if (isDarkNow) VerifiedGreen else VerifiedGreenLight
+
+                                // Live Default SMS & Dual SIM Status Card
+                                Surface(
+                                    onClick = {
+                                        if (!isDefaultSmsApp) {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                val rm = context.getSystemService(RoleManager::class.java)
+                                                val intent = rm?.createRequestRoleIntent(RoleManager.ROLE_SMS)
+                                                if (intent != null) roleLauncher.launch(intent)
+                                            } else {
+                                                val intent = Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
+                                                    .putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, context.packageName)
+                                                roleLauncher.launch(intent)
+                                            }
+                                        } else if (activeSimSummary == null) {
+                                            phonePermLauncher.launch(Manifest.permission.READ_PHONE_STATE)
+                                        } else {
+                                            BromeToast.show(context, "Default SMS active · $activeSimSummary")
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth().pressScale()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(MaterialTheme.colorScheme.primaryContainer),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.SimCard,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(22.dp).expressiveIconBounce(trigger = simRefreshTick)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Default SMS & Dual SIM", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                            Text(
+                                                text = when {
+                                                    !isDefaultSmsApp -> "Tap to set Brome as default SMS app"
+                                                    activeSimSummary == null -> "Tap to grant Phone State for live SIM info"
+                                                    else -> activeSimSummary
+                                                },
+                                                fontFamily = FigtreeFontFamily,
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isDefaultSmsApp) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.errorContainer
+                                        ) {
+                                            Text(
+                                                text = if (isDefaultSmsApp) "DEFAULT" else "SET DEFAULT",
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 11.sp,
+                                                color = if (isDefaultSmsApp) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onErrorContainer,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                SettingsToggleCard(
+                                    icon = Icons.Rounded.Shield,
+                                    iconBg = verifiedTint.copy(alpha = 0.16f),
+                                    iconTint = verifiedTint,
+                                    title = "Link Safety Guard",
+                                    subtitle = "Scan SMS URLs before opening external links",
+                                    checked = appearance.linkSafetyEnabled,
+                                    itemShape = expressiveGroupedShape(0, 4, outerRadius = 28.dp, innerRadius = 8.dp),
+                                    onCheckedChange = { enabled ->
+                                        coroutineScope.launch { bromeSettings.setLinkSafetyEnabled(enabled) }
+                                        BromeToast.show(context, if (enabled) "Link Safety Guard enabled" else "Link Safety Guard disabled")
+                                    }
+                                )
+
+                                SettingsToggleCard(
+                                    icon = Icons.Rounded.AutoDelete,
+                                    iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    title = "Quick 24h OTP Cleanup",
+                                    subtitle = "Automatically remove expired OTPs after 24 hours",
+                                    checked = appearance.otpAutoDelete != OtpAutoDeleteTime.NEVER,
+                                    itemShape = expressiveGroupedShape(1, 4, outerRadius = 28.dp, innerRadius = 8.dp),
+                                    onCheckedChange = { enabled ->
+                                        coroutineScope.launch {
+                                            bromeSettings.setOtpAutoDelete(
+                                                if (enabled) OtpAutoDeleteTime.HOURS_24 else OtpAutoDeleteTime.NEVER
+                                            )
+                                        }
+                                        BromeToast.show(context, "Auto-Delete schedule saved")
+                                    }
+                                )
+
+                                // Auto-Delete Retention Card
+                                Surface(
+                                    shape = expressiveGroupedShape(2, 4, outerRadius = 28.dp, innerRadius = 8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("Auto-Delete Schedules", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                        Text("OTP expiry: ${appearance.otpAutoDelete.label}", fontFamily = FigtreeFontFamily, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            OtpAutoDeleteTime.entries.forEach { opt ->
+                                                val isSel = appearance.otpAutoDelete == opt
+                                                Surface(
+                                                    onClick = { coroutineScope.launch { bromeSettings.setOtpAutoDelete(opt) } },
+                                                    shape = CircleShape,
+                                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    modifier = Modifier.height(32.dp).pressScale()
+                                                ) {
+                                                    Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                                        Text(opt.label, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Text("Spam purge: ${appearance.spamAutoDelete.label}", fontFamily = FigtreeFontFamily, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            SpamAutoDeleteTime.entries.forEach { opt ->
+                                                val isSel = appearance.spamAutoDelete == opt
+                                                Surface(
+                                                    onClick = { coroutineScope.launch { bromeSettings.setSpamAutoDelete(opt) } },
+                                                    shape = CircleShape,
+                                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    modifier = Modifier.height(32.dp).pressScale()
+                                                ) {
+                                                    Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                                        Text(opt.label, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Text("Trash purge: ${appearance.trashAutoDelete.label}", fontFamily = FigtreeFontFamily, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            TrashAutoDeleteTime.entries.forEach { opt ->
+                                                val isSel = appearance.trashAutoDelete == opt
+                                                Surface(
+                                                    onClick = { coroutineScope.launch { bromeSettings.setTrashAutoDelete(opt) } },
+                                                    shape = CircleShape,
+                                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    modifier = Modifier.height(32.dp).pressScale()
+                                                ) {
+                                                    Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                                        Text(opt.label, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Language Grid Card
+                                Surface(
+                                    shape = expressiveGroupedShape(3, 4, outerRadius = 28.dp, innerRadius = 8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("App Language", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                        listOf(
+                                            "system" to "System",
+                                            "en" to "English",
+                                            "de" to "Deutsch",
+                                            "fr" to "Français",
+                                            "es" to "Español",
+                                            "it" to "Italiano",
+                                            "pl" to "Polski",
+                                            "hu" to "Magyar"
+                                        ).chunked(4).forEach { langRow ->
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                langRow.forEach { (code, label) ->
+                                                    val isSel = appearance.languageCode == code
+                                                    Surface(
+                                                        onClick = { coroutineScope.launch { bromeSettings.setLanguageCode(code) } },
+                                                        shape = CircleShape,
+                                                        color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        modifier = Modifier.weight(1f).height(32.dp).pressScale()
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Text(label, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── 4. BACKUP, BLOCKLIST & DIAGNOSTICS 2x2 ACTION GRID ──
+                        if (showAll || activeCategory == SettingsCategory.BACKUP) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SettingsSectionTitle("BACKUP, SAFETY LISTS & TOOLS")
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ActionGridTile(
+                                        icon = Icons.Rounded.UploadFile,
+                                        title = "Export Backup",
+                                        subtitle = "Save JSON archive",
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        onClick = { exportBackupLauncher.launch("brome_messages_backup.json") },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    ActionGridTile(
+                                        icon = Icons.Rounded.DownloadDone,
+                                        title = "Restore Backup",
+                                        subtitle = "Import JSON file",
+                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        onClick = { restoreBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ActionGridTile(
+                                        icon = Icons.Rounded.Block,
+                                        title = "Blocked Senders",
+                                        subtitle = if (blockedCount == 0) "No blocked" else "$blockedCount blocked",
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                        onClick = { showBlockedDialog = true },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    ActionGridTile(
+                                        icon = Icons.Rounded.Visibility,
+                                        title = "UI Token Preview",
+                                        subtitle = "Inspect palette & tiles",
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        contentColor = MaterialTheme.colorScheme.onSurface,
+                                        onClick = onNavigateToSelfTest,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    ActionGridTile(
+                                        icon = Icons.Rounded.AccountBalanceWallet,
+                                        title = "Reset Finance Data",
+                                        subtitle = "Clear ledger & categories",
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        onClick = { showResetFinanceDialog = true },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    ActionGridTile(
+                                        icon = Icons.Rounded.DeleteForever,
+                                        title = "Delete All Messages",
+                                        subtitle = "Wipe device, SIM & bin",
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                        onClick = { showDeleteAllMessagesDialog = true },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                // Finance Currency Mode (Auto Location vs Manual) Card
+                                val detectedCurr = remember(context) {
+                                    com.ripple.chat.data.finance.CurrencyManager.detectDeviceCurrency(context)
+                                }
+                                val activeCurr = remember(appearance.currencyMode, appearance.manualCurrencyCode, context) {
+                                    com.ripple.chat.data.finance.CurrencyManager.resolveActiveCurrency(
+                                        context,
+                                        appearance.currencyMode,
+                                        appearance.manualCurrencyCode
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(28.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Finance Currency", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                                Text(
+                                                    text = if (appearance.currencyMode == com.ripple.chat.data.finance.CurrencySelectionMode.AUTO) {
+                                                        "Auto (${detectedCurr.currency.code} · ${detectedCurr.sourceLabel})"
+                                                    } else {
+                                                        "Manual (${activeCurr.currency.code} · ${activeCurr.currency.displayName})"
+                                                    },
+                                                    fontFamily = FigtreeFontFamily,
+                                                    fontSize = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primaryContainer
                                             ) {
                                                 Text(
-                                                    "Save",
-                                                    fontSize = 12.sp,
+                                                    text = "${activeCurr.currency.symbol.trim()} ${activeCurr.currency.code}",
+                                                    fontFamily = JetBrainsMonoFontFamily,
                                                     fontWeight = FontWeight.Bold,
-                                                    fontFamily = FigtreeFontFamily
+                                                    fontSize = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                                 )
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            com.ripple.chat.data.finance.CurrencySelectionMode.entries.forEach { mode ->
+                                                val isSel = appearance.currencyMode == mode
+                                                Surface(
+                                                    onClick = { coroutineScope.launch { bromeSettings.setCurrencyMode(mode) } },
+                                                    shape = CircleShape,
+                                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    modifier = Modifier.weight(1f).height(34.dp).pressScale()
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Text(mode.label, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            com.ripple.chat.data.finance.AppCurrency.entries.forEach { cur ->
+                                                val isCurSel = appearance.currencyMode == com.ripple.chat.data.finance.CurrencySelectionMode.MANUAL &&
+                                                    appearance.manualCurrencyCode == cur.code
+                                                Surface(
+                                                    onClick = {
+                                                        coroutineScope.launch {
+                                                            bromeSettings.setManualCurrencyCode(cur.code)
+                                                            bromeSettings.setCurrencyMode(com.ripple.chat.data.finance.CurrencySelectionMode.MANUAL)
+                                                        }
+                                                        BromeToast.show(context, "Currency set to ${cur.code} (${cur.symbol.trim()})")
+                                                    },
+                                                    shape = CircleShape,
+                                                    color = if (isCurSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    modifier = Modifier.height(32.dp).pressScale()
+                                                ) {
+                                                    Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                                        Text(
+                                                            text = "${cur.symbol.trim()} ${cur.code}",
+                                                            fontFamily = FigtreeFontFamily,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontSize = 11.sp,
+                                                            color = if (isCurSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -2808,217 +1688,565 @@ fun CategorizationSettingsContent(
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
 
-        Spacer(modifier = Modifier.height(14.dp))
+    colorPickerTarget?.let { target ->
+        val initialInt = when (target) {
+            "sender" -> themeConfig?.senderBubbleColor ?: MaterialTheme.colorScheme.primaryContainer.toArgb()
+            "receiver" -> themeConfig?.receiverBubbleColor ?: MaterialTheme.colorScheme.surfaceContainerHigh.toArgb()
+            else -> themeConfig?.customSeedColor ?: ThemeSettings.DEFAULT_COLOR
+        }
+        val title = when (target) {
+            "sender" -> "Custom Sent Bubble Color"
+            "receiver" -> "Custom Received Bubble Color"
+            else -> "Custom Accent Seed Color"
+        }
+        var pickedColorInt by remember(target) { mutableIntStateOf(initialInt) }
+        var hexDraft by remember(target) { mutableStateOf(String.format("#%06X", 0xFFFFFF and initialInt)) }
+        val initHsv = remember(initialInt) {
+            FloatArray(3).also { android.graphics.Color.colorToHSV(initialInt, it) }
+        }
+        var brightness by remember(target) { mutableFloatStateOf(initHsv[2].coerceIn(0.25f, 1f)) }
 
-        // ── ADD CUSTOM CATEGORY BUTTON ──
-        Surface(
-            onClick = { showAddCategoryDialog = true },
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-            modifier = Modifier.fillMaxWidth().pressScale()
+        AlertDialog(
+            onDismissRequest = { colorPickerTarget = null },
+            title = { Text(title, fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ColorWheel(
+                        modifier = Modifier.size(200.dp),
+                        brightness = brightness,
+                        onColorSelected = { col ->
+                            pickedColorInt = col
+                            hexDraft = String.format("#%06X", 0xFFFFFF and col)
+                        }
+                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Brightness: ${(brightness * 100).roundToInt()}%",
+                            fontFamily = FigtreeFontFamily,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = brightness,
+                            onValueChange = { v ->
+                                brightness = v
+                                val hsv = FloatArray(3)
+                                android.graphics.Color.colorToHSV(pickedColorInt, hsv)
+                                hsv[2] = v
+                                val adjusted = android.graphics.Color.HSVToColor(hsv)
+                                pickedColorInt = adjusted
+                                hexDraft = String.format("#%06X", 0xFFFFFF and adjusted)
+                            },
+                            valueRange = 0.25f..1f
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color(pickedColorInt))
+                        )
+                        OutlinedTextField(
+                            value = hexDraft,
+                            onValueChange = { raw ->
+                                hexDraft = raw.take(9)
+                                val cleaned = raw.trim().removePrefix("#")
+                                if (cleaned.length == 6) {
+                                    cleaned.toLongOrNull(16)?.let { parsed ->
+                                        pickedColorInt = (0xFF000000L or parsed).toInt()
+                                    }
+                                }
+                            },
+                            label = { Text("Hex (#RRGGBB)") },
+                            singleLine = true,
+                            textStyle = LocalTextStyle.current.copy(fontFamily = JetBrainsMonoFontFamily),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    coroutineScope.launch {
+                        when (target) {
+                            "sender" -> themeSettings.setSenderBubbleColor(pickedColorInt)
+                            "receiver" -> themeSettings.setReceiverBubbleColor(pickedColorInt)
+                            else -> themeSettings.setCustomSeedColor(pickedColorInt)
+                        }
+                    }
+                    colorPickerTarget = null
+                }) { Text("Apply") }
+            },
+            dismissButton = {
+                TextButton(onClick = { colorPickerTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showResetFinanceDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetFinanceDialog = false },
+            icon = { Icon(Icons.Rounded.AccountBalanceWallet, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Reset Finance Ledger?") },
+            text = { Text("Clears tracked transactions, charts, and custom merchant category overrides. Your SMS messages remain untouched.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        com.ripple.chat.data.finance.FinanceStateManager.clearFinanceData(context, clearCategoryOverrides = true)
+                        showResetFinanceDialog = false
+                        BromeToast.show(context, "Finance ledger reset")
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Reset") }
+            },
+            dismissButton = { TextButton(onClick = { showResetFinanceDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showDeleteAllMessagesDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteAllMessagesDialog = false },
+            icon = { Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Delete All Messages?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isDefaultSmsApp) {
+                            "This permanently deletes all SMS, MMS, SIM card messages, drafts, scheduled messages, and Trash."
+                        } else {
+                            "Set Brome as Default SMS app to wipe system SMS/MMS. Continuing will still clear SIM/local caches, drafts, scheduled messages, and Trash."
+                        },
+                        fontFamily = FigtreeFontFamily,
+                        fontSize = 13.sp
+                    )
+                    Surface(
+                        onClick = { resetFinanceOnDeleteAll = !resetFinanceOnDeleteAll },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = resetFinanceOnDeleteAll,
+                                onCheckedChange = { resetFinanceOnDeleteAll = it }
+                            )
+                            Text(
+                                text = "Also reset Finance Ledger & category rules",
+                                fontFamily = FigtreeFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAllMessagesDialog = false
+                        coroutineScope.launch {
+                            smsRepo.deleteAllMessagesAndSim(resetFinance = resetFinanceOnDeleteAll)
+                            BromeToast.show(
+                                context,
+                                if (resetFinanceOnDeleteAll) "All messages deleted & finance reset" else "All messages deleted"
+                            )
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete Everything") }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteAllMessagesDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showBlockedDialog) {
+        val blockedList = remember(simRefreshTick, showBlockedDialog) { smsRepo.getBlockedAddresses().sorted() }
+        AlertDialog(
+            onDismissRequest = { showBlockedDialog = false },
+            title = { Text("Blocked Senders") },
+            text = {
+                if (blockedList.isEmpty()) {
+                    Text("No numbers are currently blocked.")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        blockedList.forEach { addr ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(addr, modifier = Modifier.weight(1f), fontFamily = JetBrainsMonoFontFamily, fontSize = 13.sp)
+                                TextButton(onClick = {
+                                    smsRepo.unblockAddress(addr)
+                                    simRefreshTick++
+                                    BromeToast.show(context, "Unblocked $addr")
+                                }) { Text("Unblock") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBlockedDialog = false }) { Text("Close") } }
+        )
+    }
+
+    if (showAddCategoryDialog) {
+        var catName by remember { mutableStateOf("") }
+        var keywordsText by remember { mutableStateOf("") }
+        var chosenColor by remember { mutableIntStateOf(0xFF2B6CB0.toInt()) }
+        var dialogError by remember { mutableStateOf<String?>(null) }
+        val palette = listOf(0xFF2B6CB0.toInt(), 0xFF2F855A.toInt(), 0xFF9C4136.toInt(), 0xFF6B46C1.toInt(), 0xFFB7791F.toInt())
+        AlertDialog(
+            onDismissRequest = { showAddCategoryDialog = false },
+            title = { Text("New Custom Category") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(value = catName, onValueChange = { catName = it; dialogError = null }, label = { Text("Category Name") }, singleLine = true)
+                    OutlinedTextField(value = keywordsText, onValueChange = { keywordsText = it; dialogError = null }, label = { Text("Keywords (comma-separated, unique)") })
+                    if (dialogError != null) {
+                        Text(dialogError!!, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        palette.forEach { c ->
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(c))
+                                    .clickable { chosenColor = c },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (chosenColor == c) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = catName.trim()
+                        if (trimmed.isNotEmpty()) {
+                            val kws = keywordsText.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+                            val id = "CUSTOM_${trimmed.uppercase().replace(Regex("[^A-Z0-9]+"), "_")}_${System.currentTimeMillis() % 1000}"
+                            val conflict = kws.firstNotNullOfOrNull { kw ->
+                                CategoryKeywordManager.findConflictCategory(context, id, kw)?.let { kw to it }
+                            }
+                            if (conflict != null) {
+                                val conflictLabel = themeConfig?.customCategories
+                                    ?.firstOrNull { it.id == conflict.second }?.name
+                                    ?: conflict.second.lowercase().replaceFirstChar { it.uppercase() }
+                                dialogError = "\"${conflict.first}\" is already assigned to $conflictLabel"
+                            } else {
+                                coroutineScope.launch {
+                                    themeSettings.addCustomCategory(CustomCategory(id = id, name = trimmed, color = chosenColor, iconName = "Category", defaultKeywords = kws))
+                                }
+                                showAddCategoryDialog = false
+                            }
+                        }
+                    }
+                ) { Text("Create") }
+            },
+            dismissButton = { TextButton(onClick = { showAddCategoryDialog = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun SettingsSectionTitle(title: String) {
+    Text(
+        text = title,
+        fontFamily = FigtreeFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 12.sp,
+        letterSpacing = 1.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 6.dp)
+    )
+}
+
+@Composable
+private fun CategoryHubGridCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    iconShape: Shape,
+    containerColor: Color,
+    contentColor: Color,
+    isSelected: Boolean,
+    spinIcon: Boolean = false,
+    pulseIcon: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgAnim by animateColorAsState(targetValue = containerColor, animationSpec = ExpressiveMotion.defaultEffects(), label = "hubBg")
+    val fgAnim by animateColorAsState(targetValue = contentColor, animationSpec = ExpressiveMotion.defaultEffects(), label = "hubFg")
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(26.dp),
+        color = bgAnim,
+        modifier = modifier.height(104.dp).pressScale()
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(iconShape)
+                        .background(fgAnim.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val iconAnim = when {
+                        spinIcon -> Modifier.expressiveIconSpin(durationMs = 14000)
+                        pulseIcon -> Modifier.expressiveIconPulse()
+                        else -> Modifier
+                    }
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = fgAnim,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .expressiveIconBounce(trigger = isSelected)
+                            .then(iconAnim)
+                    )
+                }
+                if (isSelected) {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = fgAnim, modifier = Modifier.size(18.dp))
+                }
+            }
+            Column {
                 Text(
-                    text = "Add Custom Category",
-                    fontFamily = FigtreeFontFamily,
-                    fontWeight = FontWeight.Bold,
+                    text = title,
+                    fontFamily = BricolageFontFamily,
+                    fontWeight = FontWeight.ExtraBold,
                     fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.primary
+                    maxLines = 1,
+                    color = fgAnim
+                )
+                Text(
+                    text = subtitle,
+                    fontFamily = FigtreeFontFamily,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = fgAnim.copy(alpha = 0.80f)
                 )
             }
         }
+    }
+}
 
-        // ── ADD CATEGORY DIALOG ──
-        if (showAddCategoryDialog) {
-            var newCatName by remember { mutableStateOf("") }
-            val colorPalette = listOf(
-                0xFF2196F3.toInt(), // Blue
-                0xFF4CAF50.toInt(), // Green
-                0xFF9C27B0.toInt(), // Purple
-                0xFFFF9800.toInt(), // Orange
-                0xFF009688.toInt(), // Teal
-                0xFFE91E63.toInt(), // Pink
-                0xFFFFC107.toInt(), // Amber
-                0xFF00BCD4.toInt(), // Cyan
-                0xFF3F51B5.toInt(), // Indigo
-                0xFFFF5722.toInt(), // Deep Orange
-                0xFF8BC34A.toInt(), // Lime
-                0xFF795548.toInt()  // Brown
+@Composable
+private fun ActionGridTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    containerColor: Color,
+    contentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var clicks by remember { mutableIntStateOf(0) }
+    Surface(
+        onClick = {
+            clicks++
+            onClick()
+        },
+        shape = RoundedCornerShape(24.dp),
+        color = containerColor,
+        modifier = modifier.height(94.dp).pressScale()
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(22.dp).expressiveIconBounce(trigger = clicks)
             )
-            var selectedColor by remember { mutableStateOf(colorPalette[0]) }
-            var selectedIconName by remember { mutableStateOf("Work") }
-            var newKeywordsText by remember { mutableStateOf("") }
+            Column {
+                Text(title, fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, maxLines = 1, color = contentColor)
+                Text(subtitle, fontFamily = FigtreeFontFamily, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = contentColor.copy(alpha = 0.80f))
+            }
+        }
+    }
+}
 
-            AlertDialog(
-                onDismissRequest = { showAddCategoryDialog = false },
-                title = {
-                    Text("Add New Category", fontFamily = BricolageFontFamily, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                },
-                text = {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        // Category Name
-                        OutlinedTextField(
-                            value = newCatName,
-                            onValueChange = { newCatName = it },
-                            label = { Text("Category Name", fontFamily = FigtreeFontFamily) },
-                            placeholder = { Text("e.g. Work, College, Bills", fontFamily = FigtreeFontFamily) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        // Color Picker
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("DEFAULT COLOR", fontFamily = FigtreeFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, letterSpacing = 0.5.sp)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                colorPalette.forEach { colorInt ->
-                                    val isColorSelected = selectedColor == colorInt
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(colorInt))
-                                            .clickable { selectedColor = colorInt },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (isColorSelected) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = "Selected",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Icon Picker
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("HOMEPAGE CARD ICON", fontFamily = FigtreeFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, letterSpacing = 0.5.sp)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                com.ripple.chat.theme.CategoryIcons.AVAILABLE_ICONS.forEach { (name, icon) ->
-                                    val isIconSelected = selectedIconName == name
-                                    Surface(
-                                        onClick = { selectedIconName = name },
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = if (isIconSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        border = if (isIconSelected) androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = name,
-                                                tint = if (isIconSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = name,
-                                                fontSize = 11.sp,
-                                                fontFamily = FigtreeFontFamily,
-                                                fontWeight = if (isIconSelected) FontWeight.Bold else FontWeight.Normal,
-                                                color = if (isIconSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Keywords Input
-                        OutlinedTextField(
-                            value = newKeywordsText,
-                            onValueChange = { newKeywordsText = it },
-                            label = { Text("Default Keywords (comma separated)", fontFamily = FigtreeFontFamily) },
-                            placeholder = { Text("e.g. office, slack, meeting, standup", fontFamily = FigtreeFontFamily) },
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            val trimmedName = newCatName.trim()
-                            if (trimmedName.isBlank()) {
-                                com.ripple.chat.ui.components.BromeToast.show(context, "Please enter a category name")
-                                return@Button
-                            }
-                            val id = "CUSTOM_" + trimmedName.uppercase().replace(Regex("[^A-Z0-9_]"), "_")
-                            if (themeConfig.customCategories.any { it.id == id }) {
-                                com.ripple.chat.ui.components.BromeToast.show(context, "Category already exists")
-                                return@Button
-                            }
-
-                            val rawKeywords = newKeywordsText.split(",")
-                                .map { it.trim().lowercase() }
-                                .filter { it.isNotBlank() }
-                                .distinct()
-
-                            for (kw in rawKeywords) {
-                                val conflict = CategoryKeywordManager.findConflictCategory(context, id, kw)
-                                if (conflict != null) {
-                                    com.ripple.chat.ui.components.BromeToast.show(
-                                        context,
-                                        "Keyword '$kw' conflicts with ${conflict.lowercase().replaceFirstChar { it.uppercase() }}"
-                                    )
-                                    return@Button
-                                }
-                            }
-
-                            val newCategory = com.ripple.chat.data.CustomCategory(
-                                id = id,
-                                name = trimmedName,
-                                color = selectedColor,
-                                iconName = selectedIconName,
-                                defaultKeywords = rawKeywords
-                            )
-
-                            coroutineScope.launch {
-                                themeSettings.addCustomCategory(newCategory)
-                                com.ripple.chat.ui.components.BromeToast.show(context, "Category '$trimmedName' created!")
-                                showAddCategoryDialog = false
-                            }
-                        },
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Text("Create Category", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showAddCategoryDialog = false }) {
-                        Text("Cancel", fontFamily = FigtreeFontFamily)
-                    }
-                }
+@Composable
+private fun SettingsToggleCard(
+    icon: ImageVector,
+    iconBg: Color,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    itemShape: Shape = RoundedCornerShape(24.dp),
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Surface(
+        shape = itemShape,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(iconBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(22.dp).expressiveIconBounce(trigger = checked)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    fontFamily = BricolageFontFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    fontFamily = FigtreeFontFamily,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange
             )
         }
+    }
+}
+
+private fun themeModeDisplayName(mode: ThemeMode): String = when (mode) {
+    ThemeMode.SYSTEM -> "System"
+    ThemeMode.LIGHT -> "Light"
+    ThemeMode.PURE_WHITE -> "Pure White"
+    ThemeMode.DARK -> "Dark"
+    ThemeMode.AMOLED -> "AMOLED"
+}
+
+private fun backgroundPresetIcon(design: BackgroundDesign): ImageVector = when (design) {
+    BackgroundDesign.SHARDS -> Icons.Rounded.AutoAwesomeMosaic
+    BackgroundDesign.BLOBS -> Icons.Rounded.BubbleChart
+    BackgroundDesign.WAVES -> Icons.Rounded.Waves
+    BackgroundDesign.SHAPES -> Icons.Rounded.Interests
+    BackgroundDesign.CONTOURS -> Icons.Rounded.Terrain
+    BackgroundDesign.DOTS -> Icons.Rounded.Grain
+    BackgroundDesign.MIST -> Icons.Rounded.CloudQueue
+    BackgroundDesign.AURORA -> Icons.Rounded.AutoAwesome
+    BackgroundDesign.RIPPLES -> Icons.Rounded.RadioButtonChecked
+    BackgroundDesign.GRID_GLOW -> Icons.Rounded.GridOn
+    BackgroundDesign.STARBURST -> Icons.Rounded.Flare
+    BackgroundDesign.PLAIN -> Icons.Rounded.CropSquare
+    BackgroundDesign.AMOLED -> Icons.Rounded.Contrast
+}
+
+@Composable
+private fun ColorWheel(
+    modifier: Modifier = Modifier,
+    brightness: Float = 1f,
+    onColorSelected: (Int) -> Unit
+) {
+    Canvas(
+        modifier = modifier
+            .pointerInput(brightness) {
+                detectDragGestures { change, _ ->
+                    handleWheelTouch(change.position.x, change.position.y, size.width.toFloat(), size.height.toFloat(), brightness, onColorSelected)
+                }
+            }
+            .pointerInput(brightness) {
+                detectTapGestures { offset ->
+                    handleWheelTouch(offset.x, offset.y, size.width.toFloat(), size.height.toFloat(), brightness, onColorSelected)
+                }
+            }
+    ) {
+        val r = min(size.width, size.height) / 2f
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val colors = listOf(Color.Red, Color.Yellow, Color.Green, Color.Cyan, Color.Blue, Color.Magenta, Color.Red)
+        drawCircle(
+            brush = Brush.sweepGradient(colors, center = Offset(cx, cy)),
+            radius = r,
+            center = Offset(cx, cy)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color.White, Color.Transparent),
+                center = Offset(cx, cy),
+                radius = r
+            ),
+            radius = r,
+            center = Offset(cx, cy)
+        )
+        if (brightness < 0.99f) {
+            drawCircle(
+                color = Color.Black.copy(alpha = (1f - brightness).coerceIn(0f, 0.75f)),
+                radius = r,
+                center = Offset(cx, cy)
+            )
+        }
+    }
+}
+
+private fun handleWheelTouch(
+    x: Float,
+    y: Float,
+    width: Float,
+    height: Float,
+    brightness: Float,
+    onColorSelected: (Int) -> Unit
+) {
+    val r = min(width, height) / 2f
+    val cx = width / 2f
+    val cy = height / 2f
+    val dx = x - cx
+    val dy = y - cy
+    val d = sqrt(dx * dx + dy * dy)
+    if (d <= r && r > 0f) {
+        var theta = atan2(dy.toDouble(), dx.toDouble()) * 180.0 / Math.PI
+        if (theta < 0) theta += 360.0
+        val hsv = floatArrayOf(theta.toFloat(), (d / r).coerceIn(0f, 1f), brightness.coerceIn(0.25f, 1f))
+        onColorSelected(android.graphics.Color.HSVToColor(hsv))
     }
 }

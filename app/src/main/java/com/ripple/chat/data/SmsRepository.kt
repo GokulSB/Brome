@@ -33,6 +33,8 @@ data class ChatThread(
 class SmsRepository(private val context: Context) {
 
     private val nonSpamPrefs = context.getSharedPreferences("non_spam_prefs", Context.MODE_PRIVATE)
+    private val spamOverridePrefs = context.getSharedPreferences("spam_override_prefs", Context.MODE_PRIVATE)
+    private val blockedPrefs = context.getSharedPreferences("blocked_prefs", Context.MODE_PRIVATE)
     private val readStatusPrefs = context.getSharedPreferences("brome_read_status_prefs", Context.MODE_PRIVATE)
 
     suspend fun getConversations(filterThreadIds: Set<Long>? = null): List<ChatThread> = withContext(Dispatchers.IO) {
@@ -126,12 +128,15 @@ class SmsRepository(private val context: Context) {
                 val statusIdx = cursor.getColumnIndex(Telephony.Sms.STATUS)
 
                 while (cursor.moveToNext()) {
-                    val rawAddress = if (addressIdx != -1) cursor.getString(addressIdx) else null
+                    var threadId = if (threadIdIdx != -1) cursor.getLong(threadIdIdx) else 0L
+                    var rawAddress = if (addressIdx != -1) cursor.getString(addressIdx) else null
+                    if (rawAddress.isNullOrBlank() && threadId > 0L) {
+                        rawAddress = resolveThreadAddressFallback(threadId)
+                    }
                     if (rawAddress.isNullOrBlank()) continue
                     val cleanAddress = com.ripple.chat.utils.MessageParser.cleanAddress(rawAddress) ?: rawAddress
                     val canonicalKey = com.ripple.chat.sms.AddressNormalizer.canonicalKey(cleanAddress)
 
-                    var threadId = if (threadIdIdx != -1) cursor.getLong(threadIdIdx) else 0L
                     if (threadId <= 0L) {
                         threadId = try {
                             Telephony.Threads.getOrCreateThreadId(context, setOf(cleanAddress))
@@ -174,7 +179,8 @@ class SmsRepository(private val context: Context) {
                     if (!seenThreadIds.add(threadId)) continue
 
                     val body = if (bodyIdx != -1) cursor.getString(bodyIdx) ?: "" else ""
-                    val threadDate = if (dateIdx != -1) cursor.getLong(dateIdx) else 0L
+                    val rawDate = if (dateIdx != -1) cursor.getLong(dateIdx) else 0L
+                    val threadDate = if (rawDate in 1L..99_999_999_999L) rawDate * 1000L else rawDate
                     val dbRead = if (readIdx != -1) cursor.getInt(readIdx) == 1 else true
 
                     val isNonSpam = threadId in nonSpamThreadIds || cleanAddress in nonSpamAddresses || rawAddress in nonSpamAddresses
@@ -231,7 +237,81 @@ class SmsRepository(private val context: Context) {
         } catch (e: Exception) {
             e.printStackTrace()
         }
-        
+
+        // Merge MMS conversations so MMS-only threads appear in Inbox and newer MMS previews update SMS threads
+        try {
+            val mmsHeaders = com.ripple.chat.sms.MmsPduHelper.loadMmsConversationHeaders(context)
+            mmsHeaders.forEach { mmsThread ->
+                if (filterThreadIds != null && mmsThread.threadId !in filterThreadIds) return@forEach
+                val cleanAddr = com.ripple.chat.utils.MessageParser.cleanAddress(mmsThread.address) ?: mmsThread.address
+                val cKey = com.ripple.chat.sms.AddressNormalizer.canonicalKey(cleanAddr)
+                val existing = threads.find { it.threadId == mmsThread.threadId }
+                    ?: if (cKey.isNotBlank()) threadsByCanonicalKey[cKey] else null
+                if (existing == null) {
+                    threads.add(mmsThread)
+                    seenThreadIds.add(mmsThread.threadId)
+                    if (cKey.isNotBlank()) threadsByCanonicalKey[cKey] = mmsThread
+                } else if (mmsThread.date > existing.date) {
+                    val idx = threads.indexOf(existing)
+                    if (idx >= 0) {
+                        val updated = existing.copy(
+                            body = mmsThread.body,
+                            date = mmsThread.date,
+                            lastMessageIsFromMe = mmsThread.lastMessageIsFromMe,
+                            read = existing.read && mmsThread.read
+                        )
+                        threads[idx] = updated
+                        if (cKey.isNotBlank()) threadsByCanonicalKey[cKey] = updated
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        // Merge SIM/ICC card SMS so SIM-stored messages also appear in the app
+        try {
+            val simRecords = SimSmsHelper.loadAllSimMessages(context)
+            simRecords.forEach { rec ->
+                if (filterThreadIds != null && rec.uiMessageId !in filterThreadIds) return@forEach
+                val existing = if (rec.canonicalKey.isNotBlank()) threadsByCanonicalKey[rec.canonicalKey] else null
+                if (existing == null) {
+                    val simThreadId = try {
+                        Telephony.Threads.getOrCreateThreadId(context, setOf(rec.address)).takeIf { it > 0L } ?: rec.uiMessageId
+                    } catch (_: Exception) {
+                        rec.uiMessageId
+                    }
+                    if (filterThreadIds != null && simThreadId !in filterThreadIds && rec.uiMessageId !in filterThreadIds) return@forEach
+                    if (!seenThreadIds.add(simThreadId)) return@forEach
+                    val simThread = ChatThread(
+                        threadId = simThreadId,
+                        address = rec.address,
+                        body = rec.body,
+                        date = rec.date,
+                        read = rec.isRead,
+                        type = if (rec.isSentByMe) Telephony.Sms.MESSAGE_TYPE_SENT else Telephony.Sms.MESSAGE_TYPE_INBOX,
+                        category = com.ripple.chat.utils.CategoryClassifier.classify(rec.address, rec.body, null, customKeywords),
+                        unreadCount = if (rec.isRead || rec.isSentByMe) 0 else 1,
+                        deliveryStatus = if (rec.isSentByMe) MessageDeliveryStatus.SENT else MessageDeliveryStatus.DELIVERED,
+                        lastMessageIsFromMe = rec.isSentByMe,
+                        hasOutgoing = rec.isSentByMe
+                    )
+                    threads.add(simThread)
+                    if (rec.canonicalKey.isNotBlank()) threadsByCanonicalKey[rec.canonicalKey] = simThread
+                } else if (rec.date > existing.date) {
+                    val idx = threads.indexOf(existing)
+                    if (idx >= 0) {
+                        val updated = existing.copy(
+                            body = rec.body,
+                            date = rec.date,
+                            lastMessageIsFromMe = rec.isSentByMe,
+                            read = existing.read && rec.isRead
+                        )
+                        threads[idx] = updated
+                        if (rec.canonicalKey.isNotBlank()) threadsByCanonicalKey[rec.canonicalKey] = updated
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
         // Attempt to fetch contact names and photos via single fast batch query
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
             val numberCache = mutableMapOf<String, Pair<String, String?>>()
@@ -345,16 +425,27 @@ class SmsRepository(private val context: Context) {
         }
         
         // Re-evaluate category for all threads with resolved contactName and phone number heuristics
+        val spamOverrideIds = getSpamOverrideThreadIds()
+        val spamOverrideAddrs = getSpamOverrideAddresses()
+        val blockedAddrs = getBlockedAddresses()
         threads.forEach { thread ->
             val cleanAddr = com.ripple.chat.utils.MessageParser.cleanAddress(thread.address) ?: thread.address
+            val canonical = com.ripple.chat.sms.AddressNormalizer.canonicalKey(cleanAddr)
+            val isBlockedOrSpam = thread.threadId in spamOverrideIds ||
+                cleanAddr in spamOverrideAddrs ||
+                thread.address in spamOverrideAddrs ||
+                cleanAddr in blockedAddrs ||
+                thread.address in blockedAddrs ||
+                (canonical.isNotBlank() && canonical in blockedAddrs)
             val isNonSpam = thread.threadId in nonSpamThreadIds || cleanAddr in nonSpamAddresses || thread.address in nonSpamAddresses
             val isPhoneNum = !thread.address.any { it.isLetter() } && thread.address.filter { it.isDigit() }.length >= 7
             val hasResolvedContact = !thread.contactName.isNullOrBlank() && thread.contactName != thread.address && thread.contactName != cleanAddr
             val isAlphanumeric = com.ripple.chat.sms.AddressNormalizer.isAlphanumericSender(thread.address)
 
-            // Rule: A conversation whose latest message is outgoing, or that contains any outgoing message
-            // to a personal number, must appear in Recent and in Personal.
-            thread.category = if ((thread.hasOutgoing || thread.lastMessageIsFromMe) && !isAlphanumeric) {
+            // Rule: Explicit spam/block overrides win; otherwise outgoing personal/contact threads are PERSONAL.
+            thread.category = if (isBlockedOrSpam) {
+                SmsCategory.SPAM
+            } else if ((thread.hasOutgoing || thread.lastMessageIsFromMe) && !isAlphanumeric) {
                 SmsCategory.PERSONAL
             } else if (hasResolvedContact) {
                 SmsCategory.PERSONAL
@@ -377,6 +468,194 @@ class SmsRepository(private val context: Context) {
         return@withContext threads
     }
 
+    suspend fun getAllFinanceMessages(maxRows: Int = 3000): List<ChatThread> =
+        getAllFinanceEntries(maxRows = maxRows, clearedBeforeMs = 0L).map { it.second }
+
+    suspend fun getAllFinanceEntries(
+        maxRows: Int = 3000,
+        clearedBeforeMs: Long = 0L,
+        defaultCurrency: com.ripple.chat.data.finance.AppCurrency = com.ripple.chat.data.finance.AppCurrency.INR
+    ): List<Pair<String, ChatThread>> = withContext(Dispatchers.IO) {
+        val result = mutableListOf<Pair<String, ChatThread>>()
+        val customKeywords = CategoryKeywordManager.getAllKeywords(context)
+        val nonSpamThreadIds = getNonSpamThreadIds()
+        val nonSpamAddresses = getNonSpamAddresses()
+        val deletedThreadIds = TrashManager(context).getDeletedThreadIds()
+        val blockedAddresses = getBlockedAddresses()
+        val spamOverrideIds = getSpamOverrideThreadIds()
+        val spamOverrideAddrs = getSpamOverrideAddresses()
+
+        val projection = arrayOf(
+            Telephony.Sms._ID,
+            Telephony.Sms.THREAD_ID,
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.BODY,
+            Telephony.Sms.DATE,
+            Telephony.Sms.READ,
+            Telephony.Sms.TYPE
+        )
+        try {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                projection,
+                null,
+                null,
+                Telephony.Sms.DEFAULT_SORT_ORDER
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(Telephony.Sms._ID)
+                val tidIdx = cursor.getColumnIndex(Telephony.Sms.THREAD_ID)
+                val addrIdx = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                val bodyIdx = cursor.getColumnIndex(Telephony.Sms.BODY)
+                val dateIdx = cursor.getColumnIndex(Telephony.Sms.DATE)
+                val readIdx = cursor.getColumnIndex(Telephony.Sms.READ)
+                val typeIdx = cursor.getColumnIndex(Telephony.Sms.TYPE)
+                var count = 0
+                while (cursor.moveToNext() && count < maxRows) {
+                    count++
+                    val smsId = if (idIdx != -1) cursor.getLong(idIdx) else count.toLong()
+                    val rawAddr = if (addrIdx != -1) cursor.getString(addrIdx) else null
+                    if (rawAddr.isNullOrBlank()) continue
+                    val body = if (bodyIdx != -1) cursor.getString(bodyIdx) ?: "" else continue
+                    if (body.isBlank()) continue
+                    val cleanAddr = com.ripple.chat.utils.MessageParser.cleanAddress(rawAddr) ?: rawAddr
+                    val tid = if (tidIdx != -1) cursor.getLong(tidIdx) else 0L
+                    if (tid in deletedThreadIds || tid in spamOverrideIds) continue
+                    val cKey = com.ripple.chat.sms.AddressNormalizer.canonicalKey(cleanAddr)
+                    if (cleanAddr in blockedAddresses || rawAddr in blockedAddresses || (cKey.isNotBlank() && cKey in blockedAddresses)) continue
+                    if (cleanAddr in spamOverrideAddrs || rawAddr in spamOverrideAddrs) continue
+
+                    val rawDate = if (dateIdx != -1) cursor.getLong(dateIdx) else 0L
+                    val msgDate = if (rawDate in 1L..99_999_999_999L) rawDate * 1000L else rawDate
+                    if (clearedBeforeMs > 0L && msgDate <= clearedBeforeMs) continue
+
+                    val isRead = if (readIdx != -1) cursor.getInt(readIdx) == 1 else true
+                    val typeVal = if (typeIdx != -1) cursor.getInt(typeIdx) else Telephony.Sms.MESSAGE_TYPE_INBOX
+                    if (typeVal != Telephony.Sms.MESSAGE_TYPE_INBOX) continue
+                    val isNonSpam = tid in nonSpamThreadIds || cleanAddr in nonSpamAddresses || rawAddr in nonSpamAddresses
+                    val category = com.ripple.chat.utils.CategoryClassifier.classify(
+                        cleanAddr,
+                        body,
+                        null,
+                        customKeywords,
+                        isExplicitlyNotSpam = isNonSpam
+                    )
+                    if (category == SmsCategory.SPAM || category == SmsCategory.OTP) continue
+                    val syntheticThread = ChatThread(tid, cleanAddr, body, msgDate, isRead, typeVal, category = SmsCategory.FINANCE)
+                    val previewParsed = com.ripple.chat.data.finance.FinanceParser.parse(syntheticThread, defaultCurrency, context)
+                    val isFinancialSenderOrCat = category == SmsCategory.FINANCE ||
+                        com.ripple.chat.sms.AddressNormalizer.isAlphanumericSender(rawAddr)
+                    if (previewParsed.amount > 0.0 &&
+                        previewParsed.direction != com.ripple.chat.data.finance.TransactionDirection.UNKNOWN &&
+                        isFinancialSenderOrCat
+                    ) {
+                        result.add("sms_$smsId" to syntheticThread)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+
+        // Also scan SIM ICC inbox messages for financial transactions
+        try {
+            SimSmsHelper.loadAllSimMessages(context).forEach { sim ->
+                if (sim.isSentByMe) return@forEach
+                if (clearedBeforeMs > 0L && sim.date <= clearedBeforeMs) return@forEach
+                if (isBlocked(sim.address)) return@forEach
+                val category = com.ripple.chat.utils.CategoryClassifier.classify(sim.address, sim.body, null, customKeywords)
+                if (category == SmsCategory.SPAM || category == SmsCategory.OTP) return@forEach
+                val synthetic = ChatThread(sim.uiMessageId, sim.address, sim.body, sim.date, sim.isRead, Telephony.Sms.MESSAGE_TYPE_INBOX, category = SmsCategory.FINANCE)
+                val preview = com.ripple.chat.data.finance.FinanceParser.parse(synthetic, defaultCurrency, context)
+                if (preview.amount > 0.0 &&
+                    preview.direction != com.ripple.chat.data.finance.TransactionDirection.UNKNOWN &&
+                    (category == SmsCategory.FINANCE || com.ripple.chat.sms.AddressNormalizer.isAlphanumericSender(sim.address))
+                ) {
+                    result.add("sim_${sim.uiMessageId}" to synthetic)
+                }
+            }
+        } catch (_: Exception) {}
+
+        result
+    }
+
+    fun getSpamOverrideThreadIds(): Set<Long> {
+        return spamOverridePrefs.getStringSet("spam_threads", emptySet())?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet()
+    }
+
+    fun getSpamOverrideAddresses(): Set<String> {
+        return spamOverridePrefs.getStringSet("spam_addresses", emptySet()) ?: emptySet()
+    }
+
+    fun markAsSpam(threadIds: Set<Long>, addresses: Set<String> = emptySet()) {
+        unmarkAsNonSpam(threadIds, addresses)
+        val curIds = getSpamOverrideThreadIds().toMutableSet().apply { addAll(threadIds) }
+        val curAddrs = getSpamOverrideAddresses().toMutableSet().apply { addAll(addresses.filter { it.isNotBlank() }) }
+        spamOverridePrefs.edit()
+            .putStringSet("spam_threads", curIds.map { it.toString() }.toSet())
+            .putStringSet("spam_addresses", curAddrs)
+            .apply()
+    }
+
+    fun unmarkAsSpam(threadIds: Set<Long>, addresses: Set<String> = emptySet()) {
+        val curIds = getSpamOverrideThreadIds().toMutableSet().apply { removeAll(threadIds) }
+        val curAddrs = getSpamOverrideAddresses().toMutableSet().apply { removeAll(addresses) }
+        spamOverridePrefs.edit()
+            .putStringSet("spam_threads", curIds.map { it.toString() }.toSet())
+            .putStringSet("spam_addresses", curAddrs)
+            .apply()
+    }
+
+    fun getBlockedAddresses(): Set<String> {
+        return blockedPrefs.getStringSet("blocked_addresses", emptySet()) ?: emptySet()
+    }
+
+    fun isBlocked(address: String?): Boolean {
+        if (address.isNullOrBlank()) return false
+        val clean = com.ripple.chat.utils.MessageParser.cleanAddress(address) ?: address
+        val canonical = com.ripple.chat.sms.AddressNormalizer.canonicalKey(clean)
+        val blocked = getBlockedAddresses()
+        return address in blocked || clean in blocked || (canonical.isNotBlank() && canonical in blocked)
+    }
+
+    fun blockAddress(address: String) {
+        if (address.isBlank()) return
+        val clean = com.ripple.chat.utils.MessageParser.cleanAddress(address) ?: address
+        val canonical = com.ripple.chat.sms.AddressNormalizer.canonicalKey(clean)
+        val cur = getBlockedAddresses().toMutableSet()
+        cur.add(address)
+        cur.add(clean)
+        if (canonical.isNotBlank()) cur.add(canonical)
+        blockedPrefs.edit().putStringSet("blocked_addresses", cur).apply()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+            try {
+                if (android.provider.BlockedNumberContract.canCurrentUserBlockNumbers(context)) {
+                    val values = android.content.ContentValues().apply {
+                        put(android.provider.BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER, clean)
+                    }
+                    context.contentResolver.insert(android.provider.BlockedNumberContract.BlockedNumbers.CONTENT_URI, values)
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun unblockAddress(address: String) {
+        if (address.isBlank()) return
+        val clean = com.ripple.chat.utils.MessageParser.cleanAddress(address) ?: address
+        val canonical = com.ripple.chat.sms.AddressNormalizer.canonicalKey(clean)
+        val cur = getBlockedAddresses().toMutableSet()
+        cur.remove(address)
+        cur.remove(clean)
+        if (canonical.isNotBlank()) cur.remove(canonical)
+        blockedPrefs.edit().putStringSet("blocked_addresses", cur).apply()
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+            try {
+                if (android.provider.BlockedNumberContract.canCurrentUserBlockNumbers(context)) {
+                    android.provider.BlockedNumberContract.unblock(context, clean)
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     fun getNonSpamThreadIds(): Set<Long> {
         return nonSpamPrefs.getStringSet("non_spam_threads", emptySet())?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet()
     }
@@ -386,6 +665,7 @@ class SmsRepository(private val context: Context) {
     }
 
     fun markAsNonSpam(threadIds: Set<Long>, addresses: Set<String> = emptySet()) {
+        unmarkAsSpam(threadIds, addresses)
         val currentIds = getNonSpamThreadIds().toMutableSet()
         currentIds.addAll(threadIds)
         val currentAddrs = getNonSpamAddresses().toMutableSet()
@@ -407,13 +687,226 @@ class SmsRepository(private val context: Context) {
             .apply()
     }
 
-    suspend fun deleteConversation(threadId: Long) = withContext(Dispatchers.IO) {
+    suspend fun deleteConversation(threadId: Long) = deleteConversationsBatch(listOf(threadId))
+
+    suspend fun deleteConversationsBatch(threadIds: Collection<Long>) = withContext(Dispatchers.IO) {
+        if (threadIds.isEmpty()) return@withContext
         try {
-            val uri = Uri.parse("content://sms/conversations/$threadId")
-            context.contentResolver.delete(uri, null, null)
+            val simIds = threadIds.filter { it <= SimSmsHelper.SIM_MESSAGE_ID_BASE }
+            simIds.forEach { SimSmsHelper.deleteSimMessageByUiId(context, it) }
+
+            val deviceThreadIds = threadIds.filter { it > 0L }.distinct()
+            val addresses = mutableSetOf<String>()
+
+            // 1. Collect all addresses belonging to these threads in chunked queries
+            deviceThreadIds.chunked(100).forEach { chunk ->
+                val placeholders = chunk.joinToString(",") { "?" }
+                val args = chunk.map { it.toString() }.toTypedArray()
+                try {
+                    context.contentResolver.query(
+                        Telephony.Sms.CONTENT_URI,
+                        arrayOf(Telephony.Sms.ADDRESS),
+                        "${Telephony.Sms.THREAD_ID} IN ($placeholders)",
+                        args,
+                        null
+                    )?.use { c ->
+                        while (c.moveToNext()) {
+                            c.getString(0)?.takeIf { it.isNotBlank() }?.let { addresses.add(it) }
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+
+            // 2. Find any canonical-merged secondary thread IDs in ONE scan
+            val allTargetThreadIds = deviceThreadIds.toMutableSet()
+            val canonicalKeys = addresses.mapNotNull {
+                com.ripple.chat.sms.AddressNormalizer.canonicalKey(
+                    com.ripple.chat.utils.MessageParser.cleanAddress(it) ?: it
+                ).takeIf { k -> k.isNotBlank() }
+            }.toSet()
+            if (canonicalKeys.isNotEmpty()) {
+                try {
+                    context.contentResolver.query(
+                        Telephony.Sms.CONTENT_URI,
+                        arrayOf(Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS),
+                        null,
+                        null,
+                        null
+                    )?.use { c ->
+                        val tidCol = c.getColumnIndex(Telephony.Sms.THREAD_ID)
+                        val addrCol = c.getColumnIndex(Telephony.Sms.ADDRESS)
+                        while (c.moveToNext()) {
+                            val tid = if (tidCol >= 0) c.getLong(tidCol) else 0L
+                            val addr = if (addrCol >= 0) c.getString(addrCol).orEmpty() else ""
+                            val ck = com.ripple.chat.sms.AddressNormalizer.canonicalKey(
+                                com.ripple.chat.utils.MessageParser.cleanAddress(addr) ?: addr
+                            )
+                            if (tid > 0L && ck in canonicalKeys) {
+                                allTargetThreadIds.add(tid)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+
+            // 3. Batch delete SMS, MMS & conversation URIs in chunks of 100
+            allTargetThreadIds.toList().chunked(100).forEach { chunk ->
+                val placeholders = chunk.joinToString(",") { "?" }
+                val args = chunk.map { it.toString() }.toTypedArray()
+                try {
+                    context.contentResolver.delete(
+                        Telephony.Sms.CONTENT_URI,
+                        "${Telephony.Sms.THREAD_ID} IN ($placeholders)",
+                        args
+                    )
+                } catch (_: Exception) {}
+                try {
+                    context.contentResolver.delete(
+                        Telephony.Mms.CONTENT_URI,
+                        "${Telephony.Mms.THREAD_ID} IN ($placeholders)",
+                        args
+                    )
+                } catch (_: Exception) {}
+            }
+            allTargetThreadIds.forEach { tid ->
+                try {
+                    context.contentResolver.delete(Uri.parse("content://sms/conversations/$tid"), null, null)
+                } catch (_: Exception) {}
+            }
+
+            // 4. Clean scheduled SMS, drafts, read prefs, and SIM ICC records in batch
+            val schedMgr = ScheduledSmsManager(context)
+            schedMgr.getAllScheduled()
+                .filter { it.threadId in allTargetThreadIds || it.address in addresses }
+                .forEach { schedMgr.cancel(it.id) }
+
+            val readEditor = readStatusPrefs.edit()
+            allTargetThreadIds.forEach { tid ->
+                DraftsManager.clearDraft(context, tid, null)
+                readEditor.remove("read_state_$tid").remove("read_time_$tid")
+            }
+            readEditor.apply()
+
+            if (addresses.isNotEmpty()) {
+                SimSmsHelper.deleteSimMessagesForAddresses(context, addresses)
+                addresses.forEach { addr -> DraftsManager.clearDraft(context, 0L, addr) }
+            }
         } catch (e: Exception) {
             e.printStackTrace()
         }
+    }
+
+    suspend fun deleteSpecificMessagesAndSim(
+        smsIds: Collection<Long>,
+        simUiIds: Collection<Long>,
+        mmsIds: Collection<Long> = emptyList()
+    ) = withContext(Dispatchers.IO) {
+        try {
+            smsIds.filter { it > 0L }.distinct().chunked(100).forEach { chunk ->
+                val placeholders = chunk.joinToString(",") { "?" }
+                val args = chunk.map { it.toString() }.toTypedArray()
+                try {
+                    context.contentResolver.delete(
+                        Telephony.Sms.CONTENT_URI,
+                        "${Telephony.Sms._ID} IN ($placeholders)",
+                        args
+                    )
+                } catch (_: Exception) {}
+            }
+            mmsIds.filter { it > 0L }.distinct().chunked(100).forEach { chunk ->
+                val placeholders = chunk.joinToString(",") { "?" }
+                val args = chunk.map { it.toString() }.toTypedArray()
+                try {
+                    context.contentResolver.delete(
+                        Telephony.Mms.CONTENT_URI,
+                        "${Telephony.Mms._ID} IN ($placeholders)",
+                        args
+                    )
+                } catch (_: Exception) {}
+            }
+            simUiIds.forEach { SimSmsHelper.deleteSimMessageByUiId(context, it) }
+            context.sendBroadcast(android.content.Intent("com.ripple.chat.NEW_SMS").apply { setPackage(context.packageName) })
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    suspend fun deleteAllMessagesAndSim(resetFinance: Boolean): Boolean = withContext(Dispatchers.IO) {
+        try {
+            try { context.contentResolver.delete(Telephony.Sms.CONTENT_URI, null, null) } catch (_: Exception) {}
+            try { context.contentResolver.delete(Telephony.Sms.CONTENT_URI, "1 = 1", null) } catch (_: Exception) {}
+            // Fallback chunk delete by _id in case OEM provider forbids un-where'd delete
+            val remainingSmsIds = mutableListOf<Long>()
+            try {
+                context.contentResolver.query(Telephony.Sms.CONTENT_URI, arrayOf(Telephony.Sms._ID), null, null, null)?.use { c ->
+                    while (c.moveToNext()) remainingSmsIds.add(c.getLong(0))
+                }
+            } catch (_: Exception) {}
+            remainingSmsIds.chunked(150).forEach { chunk ->
+                val ph = chunk.joinToString(",") { "?" }
+                try {
+                    context.contentResolver.delete(Telephony.Sms.CONTENT_URI, "${Telephony.Sms._ID} IN ($ph)", chunk.map { it.toString() }.toTypedArray())
+                } catch (_: Exception) {}
+            }
+
+            try { context.contentResolver.delete(Telephony.Mms.CONTENT_URI, null, null) } catch (_: Exception) {}
+            try { context.contentResolver.delete(Telephony.Mms.CONTENT_URI, "1 = 1", null) } catch (_: Exception) {}
+            val remainingMmsIds = mutableListOf<Long>()
+            try {
+                context.contentResolver.query(Telephony.Mms.CONTENT_URI, arrayOf(Telephony.Mms._ID), null, null, null)?.use { c ->
+                    while (c.moveToNext()) remainingMmsIds.add(c.getLong(0))
+                }
+            } catch (_: Exception) {}
+            remainingMmsIds.chunked(150).forEach { chunk ->
+                val ph = chunk.joinToString(",") { "?" }
+                try {
+                    context.contentResolver.delete(Telephony.Mms.CONTENT_URI, "${Telephony.Mms._ID} IN ($ph)", chunk.map { it.toString() }.toTypedArray())
+                } catch (_: Exception) {}
+            }
+
+            try { context.contentResolver.delete(Uri.parse("content://sms/conversations"), null, null) } catch (_: Exception) {}
+            SimSmsHelper.deleteAllSimMessages(context)
+
+            context.getSharedPreferences("trash_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+            context.getSharedPreferences("permanently_deleted_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+            context.getSharedPreferences("starred_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+            context.getSharedPreferences("archived_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+            context.getSharedPreferences("brome_read_status_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+            context.getSharedPreferences("brome_drafts_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+            context.getSharedPreferences("brome_scheduled_sms_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+            context.getSharedPreferences("brome_rich_attachments_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+            context.getSharedPreferences("otp_banner_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+            TrashManager(context).restore(TrashManager(context).getDeletedThreadIds())
+
+            if (resetFinance) {
+                com.ripple.chat.data.finance.FinanceStateManager.clearFinanceData(context, clearCategoryOverrides = true)
+            } else {
+                com.ripple.chat.data.finance.FinanceStateManager.notifyChanged()
+            }
+            context.sendBroadcast(android.content.Intent("com.ripple.chat.NEW_SMS").apply { setPackage(context.packageName) })
+            true
+        } catch (e: Exception) {
+            e.printStackTrace()
+            false
+        }
+    }
+
+    private fun resolveThreadAddressFallback(threadId: Long): String? {
+        try {
+            context.contentResolver.query(
+                Telephony.Sms.CONTENT_URI,
+                arrayOf(Telephony.Sms.ADDRESS),
+                "${Telephony.Sms.THREAD_ID} = ? AND ${Telephony.Sms.ADDRESS} IS NOT NULL",
+                arrayOf(threadId.toString()),
+                null
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val addr = c.getString(0)
+                    if (!addr.isNullOrBlank()) return addr
+                }
+            }
+        } catch (_: Exception) {}
+        return null
     }
 
     suspend fun markAsRead(threadId: Long) = withContext(Dispatchers.IO) {

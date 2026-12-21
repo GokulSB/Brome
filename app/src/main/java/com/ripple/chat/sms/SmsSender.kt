@@ -259,6 +259,47 @@ class SmsSender(private val context: Context) {
         }
     }
 
+    /**
+     * Attempts real carrier MMS dispatch via SmsManager.sendMultimediaMessage using a generated
+     * M-Send.req PDU served through FileProvider. Falls back to SMS notification if carrier MMSC
+     * rejects or throws on devices without an active MMS APN.
+     */
+    suspend fun sendMultimedia(
+        rawTo: String,
+        body: String,
+        mediaFile: java.io.File?,
+        mediaMimeType: String,
+        subId: Int? = null
+    ): SendResult = withContext(Dispatchers.IO) {
+        val to = AddressNormalizer.normalize(context, rawTo) ?: return@withContext SendResult.InvalidNumber
+        val pduFile = MmsPduHelper.writeSendReqPduFile(context, to, body, mediaFile, mediaMimeType)
+        if (pduFile != null) {
+            try {
+                val contentUri = androidx.core.content.FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    pduFile
+                )
+                val sm = getSmsManager(context, subId)
+                val sentFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                val sentIntent = PendingIntent.getBroadcast(
+                    context,
+                    ("mms_${System.currentTimeMillis()}".hashCode() and 0x7FFFFFFF),
+                    Intent(context, SmsStatusReceiver::class.java).apply { action = SmsStatusReceiver.ACTION_SMS_SENT },
+                    sentFlags
+                )
+                sm.sendMultimediaMessage(context, contentUri, null, null, sentIntent)
+            } catch (e: Exception) {
+                Log.w(TAG, "Carrier MMS dispatch unavailable, recording local SMS fallback", e)
+            }
+        }
+        send(rawTo = rawTo, body = body, subId = subId)
+    }
+
     private fun getSmsManager(context: Context, subId: Int?): SmsManager {
         return if (subId != null && subId >= 0 && subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

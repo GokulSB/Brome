@@ -2,7 +2,6 @@ package com.ripple.chat.data.finance
 
 import androidx.compose.runtime.Immutable
 
-
 enum class TransactionDirection {
     CREDIT, DEBIT, UNKNOWN
 }
@@ -18,7 +17,12 @@ data class FinanceTransaction(
     val category: String,
     val timestamp: Long,
     val smsBody: String,
-    val avatarInitial: Char
+    val avatarInitial: Char,
+    val originalAmount: Double = amount,
+    val originalCurrencyCode: String = "INR",
+    val currencyCode: String = "INR",
+    val paymentRail: String = "",
+    val referenceKey: String = ""
 )
 
 @Immutable

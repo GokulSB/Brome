@@ -47,11 +47,36 @@ class TidePolygonShape(
     }
 }
 
-val Cookie8Shape = TidePolygonShape(lobes = 8, amplitude = 0.09f, baseRatio = 0.91f)
-val Flower5Shape = TidePolygonShape(lobes = 5, amplitude = 0.13f, baseRatio = 0.87f)
-val Clover3Shape = TidePolygonShape(lobes = 3, amplitude = 0.18f, baseRatio = 0.82f)
-val Sunny12Shape = TidePolygonShape(lobes = 12, amplitude = 0.07f, baseRatio = 0.93f)
-val Squircle4Shape = TidePolygonShape(lobes = 4, amplitude = 0.12f, baseRatio = 0.88f)
+val Cookie8Shape: Shape = TidePolygonShape(lobes = 8, amplitude = 0.08f, baseRatio = 0.92f)
+val Flower5Shape: Shape = TidePolygonShape(lobes = 5, amplitude = 0.11f, baseRatio = 0.89f)
+val Clover3Shape: Shape = RoundedCornerShape(topStart = 16.dp, topEnd = 24.dp, bottomEnd = 16.dp, bottomStart = 24.dp)
+val Sunny12Shape: Shape = TidePolygonShape(lobes = 12, amplitude = 0.07f, baseRatio = 0.93f)
+val Squircle4Shape: Shape = RoundedCornerShape(18.dp)
+
+// M3 Expressive Signature Shapes matching mockup
+val ExpressiveShieldBadgeShape: Shape = RoundedCornerShape(topStart = 16.dp, topEnd = 24.dp, bottomEnd = 16.dp, bottomStart = 24.dp)
+val ExpressiveDiagonalLeafShape: Shape = RoundedCornerShape(topStart = 30.dp, topEnd = 12.dp, bottomEnd = 30.dp, bottomStart = 12.dp)
+val ExpressiveOrganicEggShape: Shape = RoundedCornerShape(topStartPercent = 50, topEndPercent = 50, bottomEndPercent = 38, bottomStartPercent = 38)
+val ExpressiveSquircleShape: Shape = RoundedCornerShape(18.dp)
+val ExpressiveFabShape: Shape = RoundedCornerShape(26.dp)
+
+/**
+ * Material 3 Expressive segmented card group corner helper.
+ * Outer corners are 28dp; adjacent inner corners between stacked rows are 8dp.
+ */
+fun expressiveGroupedShape(
+    index: Int,
+    count: Int,
+    outerRadius: Dp = 28.dp,
+    innerRadius: Dp = 8.dp
+): Shape {
+    if (count <= 1) return RoundedCornerShape(outerRadius)
+    return when (index) {
+        0 -> RoundedCornerShape(topStart = outerRadius, topEnd = outerRadius, bottomEnd = innerRadius, bottomStart = innerRadius)
+        count - 1 -> RoundedCornerShape(topStart = innerRadius, topEnd = innerRadius, bottomEnd = outerRadius, bottomStart = outerRadius)
+        else -> RoundedCornerShape(innerRadius)
+    }
+}
 
 // Corner Language Helper: 30dp corners with ONE corner at 10dp
 enum class SharpCornerPosition { BOTTOM_START, BOTTOM_END, TOP_END, TOP_START }

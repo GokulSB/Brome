@@ -35,7 +35,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Velocity
+import com.ripple.chat.ai.SmartMessageAiEngine
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -44,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import com.ripple.chat.R
@@ -77,6 +93,11 @@ fun ChatsScreen(
     onNavigateToTrash: () -> Unit,
     onNavigateToFinanceLedger: () -> Unit,
     onNavigateToNewMessage: () -> Unit = {},
+    onNavigateToArchive: () -> Unit = {},
+    onNavigateToContacts: () -> Unit = {},
+    onRowSwipeActiveChange: (Boolean) -> Unit = {},
+    onSubViewOpenChange: (Boolean) -> Unit = {},
+    onShowUndo: ((String, () -> Unit) -> Unit)? = null,
     chatsViewModel: ChatsViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -85,6 +106,19 @@ fun ChatsScreen(
     val dismissedOtpIds by chatsViewModel.dismissedOtpIds.collectAsState()
 
     val starredThreadIds by chatsViewModel.starredThreadIds.collectAsState()
+    val draftsMap by com.ripple.chat.data.DraftsManager.draftsByThread.collectAsState()
+    val scheduledVer by com.ripple.chat.data.ScheduledSmsManager.scheduledVersion.collectAsState()
+    val scheduledItems = remember(scheduledVer, context) {
+        com.ripple.chat.data.ScheduledSmsManager(context).getAllScheduled()
+    }
+    val scheduledThreadIds = remember(scheduledItems) {
+        scheduledItems.map { it.threadId }.filter { it > 0L }.toSet()
+    }
+    val scheduledAddresses = remember(scheduledItems) {
+        scheduledItems.mapNotNull { com.ripple.chat.utils.MessageParser.cleanAddress(it.address) }.toSet()
+    }
+    val mutedKeys by com.ripple.chat.data.ContactMuteManager.mutedKeys.collectAsState()
+    LaunchedEffect(context) { com.ripple.chat.data.ContactMuteManager.ensureLoaded(context) }
     val isSelectionMode by chatsViewModel.isSelectionMode.collectAsState()
     val selectedThreadIds by chatsViewModel.selectedThreadIds.collectAsState()
 
@@ -255,7 +289,17 @@ fun ChatsScreen(
 
     var selectedCategoryKey by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
+    var revealedActionsThreadId by remember { mutableStateOf<Long?>(null) }
     var showOtpScreenView by remember { mutableStateOf(false) }
+    LaunchedEffect(showOtpScreenView) {
+        onSubViewOpenChange(showOtpScreenView)
+    }
+
+    var showAiAssistantDialog by remember { mutableStateOf(false) }
+    var aiBannerDismissed by remember { mutableStateOf(false) }
+    val cleanupCandidates = remember(inboxThreads, starredThreadIds) {
+        SmartMessageAiEngine.findCleanupCandidates(inboxThreads, starredThreadIds)
+    }
 
     var showReminderDialog by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
@@ -265,8 +309,12 @@ fun ChatsScreen(
     var undoAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val showUndo: (String, () -> Unit) -> Unit = { msg, undo ->
-        snackbarMessage = msg
-        undoAction = undo
+        if (onShowUndo != null) {
+            onShowUndo(msg, undo)
+        } else {
+            snackbarMessage = msg
+            undoAction = undo
+        }
     }
 
     LaunchedEffect(snackbarMessage) {
@@ -286,6 +334,7 @@ fun ChatsScreen(
         fun countUnread(list: List<ChatThread>): Int {
             return list.filter { !it.read }.sumOf { if (it.unreadCount > 0) it.unreadCount else 1 }
         }
+        counts["ALL"] = sortedThreads.size
         counts["UNREAD"] = countUnread(sortedThreads.filter { it.category != SmsCategory.SPAM })
         counts["PERSONAL"] = personal.size
         counts["OTP"] = otp.size
@@ -325,17 +374,15 @@ fun ChatsScreen(
         }
     }
 
-    val filteredList = if (searchQuery.isBlank()) listToShow else {
-        listToShow.filter {
-            it.contactName?.contains(searchQuery, ignoreCase = true) == true ||
-            it.address.contains(searchQuery, ignoreCase = true) ||
-            it.body.contains(searchQuery, ignoreCase = true)
-        }
+    val filteredList = remember(listToShow, searchQuery) {
+        if (searchQuery.isBlank()) listToShow
+        else listToShow.filter { SmartMessageAiEngine.matchesSmartQuery(it, searchQuery) }
     }
 
     if (showOtpScreenView) {
         OtpScreen(
             otpItems = otpBannerItems,
+            historyThreads = otp,
             onBack = { showOtpScreenView = false },
             onNavigateToChat = { threadId, address ->
                 onNavigateToChat(threadId.toString(), address, "OTP", null, null)
@@ -344,89 +391,105 @@ fun ChatsScreen(
     } else {
         Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 20.dp)
+                modifier = Modifier.fillMaxSize()
             ) {
                 Spacer(modifier = Modifier.height(10.dp))
 
                 // ── TOP ROW: NORMAL OR SELECTION MODE ──
-                if (isSelectionMode) {
-                    val allSelected = filteredList.isNotEmpty() && selectedThreadIds.size >= filteredList.size && filteredList.all { it.threadId in selectedThreadIds }
-                    TideSelectionTopBar(
-                        selectedCount = selectedThreadIds.size,
-                        isAllSelected = allSelected,
-                        onCloseClick = {
-                            chatsViewModel.clearSelection()
-                        },
-                        onSelectAllClick = {
-                            if (allSelected) {
+                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    if (isSelectionMode) {
+                        val allSelected = filteredList.isNotEmpty() && selectedThreadIds.size >= filteredList.size && filteredList.all { it.threadId in selectedThreadIds }
+                        TideSelectionTopBar(
+                            selectedCount = selectedThreadIds.size,
+                            isAllSelected = allSelected,
+                            onCloseClick = {
                                 chatsViewModel.clearSelection()
-                            } else {
-                                chatsViewModel.selectAll(filteredList.map { it.threadId })
+                            },
+                            onSelectAllClick = {
+                                if (allSelected) {
+                                    chatsViewModel.clearSelection()
+                                } else {
+                                    chatsViewModel.selectAll(filteredList.map { it.threadId })
+                                }
                             }
-                        }
-                    )
-                } else {
-                    TideTopBar(
-                        searchQuery = searchQuery,
-                        onSearchChange = { searchQuery = it },
-                        onTrashClick = onNavigateToTrash,
-                        onSettingsClick = onNavigateToSettings
-                    )
+                        )
+                    } else {
+                        TideTopBar(
+                            searchQuery = searchQuery,
+                            onSearchChange = { searchQuery = it },
+                            onTrashClick = onNavigateToTrash,
+                            onSettingsClick = onNavigateToSettings,
+                            onThemesClick = onNavigateToThemes,
+                            onFinanceClick = onNavigateToFinanceLedger,
+                            onArchiveClick = onNavigateToArchive,
+                            onContactsClick = onNavigateToContacts,
+                            onProfileClick = { onNavigateToProfile(null) },
+                            onAiCleanupClick = { showAiAssistantDialog = true },
+                            aiCleanupCount = cleanupCandidates.size,
+                            unreadCount = categoryCounts["UNREAD"] ?: 0
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 // ── DEFAULT SMS APP PROMPT BANNER ──
                 if (!isSelectionMode && !isDefaultSmsApp && !isDefaultBannerDismissed) {
-                    val appearance = LocalBromeAppearance.current
                     Surface(
-                        shape = RoundedCornerShape(appearance.cornerRadius.dp),
+                        shape = RoundedCornerShape(28.dp),
                         color = MaterialTheme.colorScheme.primaryContainer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 12.dp)
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = 14.dp)
                             .clickable { requestDefaultSms() }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Sms,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(ExpressiveShieldBadgeShape)
+                                    .background(MaterialTheme.colorScheme.tertiary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sms,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onTertiary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Set Brome as default SMS app",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
+                                    text = "Set Brome as default SMS",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 14.sp,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    fontFamily = FigtreeFontFamily
+                                    fontFamily = BricolageFontFamily
                                 )
                                 Text(
-                                    text = "Required to send & receive messages reliably",
-                                    fontSize = 11.sp,
+                                    text = "Required to send & receive messages",
+                                    fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
                                     fontFamily = FigtreeFontFamily
                                 )
                             }
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                             Surface(
-                                shape = RoundedCornerShape(appearance.cornerRadius.dp),
+                                shape = CircleShape,
                                 color = MaterialTheme.colorScheme.primary,
                                 onClick = { requestDefaultSms() }
                             ) {
                                 Text(
-                                    text = "Set Default",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    text = "Set",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
                                     color = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                     fontFamily = FigtreeFontFamily
                                 )
                             }
@@ -449,26 +512,13 @@ fun ChatsScreen(
                     }
                 }
 
-                // ── OTP BANNER CARD ──
-                if (!isSelectionMode) {
-                    VariantBOtpBannerSection(
-                        items = otpBannerItems,
-                        dismissedIds = dismissedOtpIds,
-                        onDismiss = { id -> chatsViewModel.dismissOtpBanner(id) },
-                        onNavigateToChat = { threadId, address ->
-                            onNavigateToChat(threadId.toString(), address, "OTP", null, null)
-                        }
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
-
-                // ── CATEGORIES 2x2 GRID (DIMMED IF SELECTION MODE) ──
+                // ── CATEGORY PILL CHIPS (edge-to-edge scrolling, matching mockup) ──
                 if (themeConfig?.enableCategorization != false) {
                     TideCategoryGrid(
                         counts = categoryCounts,
                         selectedCategoryKey = selectedCategoryKey,
                         dimmed = isSelectionMode,
+                        contentPadding = PaddingValues(horizontal = 16.dp),
                         onCategoryClick = { catKey ->
                             if (!isSelectionMode) {
                                 if (catKey == "OTP" && selectedCategoryKey == "OTP") {
@@ -479,79 +529,43 @@ fun ChatsScreen(
                             }
                         }
                     )
-
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                 }
 
-                // ── RECENT LABEL & FINANCE VIEW BUTTON ──
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val categoryLabel = when {
-                        selectedCategoryKey == null -> stringResource(R.string.recent)
-                        customCats.any { it.id == selectedCategoryKey } -> customCats.first { it.id == selectedCategoryKey }.name.uppercase()
-                        else -> AppStrings.categoryName(selectedCategoryKey!!).uppercase()
-                    }
+                // ── LIVE OTP HERO BANNER CARD + GROUPED MESSAGE LIST ──
+                val groupedSections = remember(filteredList, starredThreadIds, searchQuery) {
+                    val nowCal = Calendar.getInstance()
+                    val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+                    val pinnedList = mutableListOf<ChatThread>()
+                    val todayList = mutableListOf<ChatThread>()
+                    val yesterdayList = mutableListOf<ChatThread>()
+                    val earlierList = mutableListOf<ChatThread>()
 
-                    Text(
-                        text = categoryLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (!isSelectionMode && (selectedCategoryKey == "FINANCE" || selectedCategoryKey == null)) {
-                            Surface(
-                                onClick = onNavigateToFinanceLedger,
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.height(32.dp).pressScale()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Visibility,
-                                        contentDescription = "Open Finance Page",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = stringResource(R.string.finance_button),
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontFamily = FigtreeFontFamily
-                                    )
-                                }
+                    filteredList.forEach { t ->
+                        if (searchQuery.isBlank() && t.threadId in starredThreadIds) {
+                            pinnedList.add(t)
+                        } else {
+                            val c = Calendar.getInstance().apply { timeInMillis = t.date }
+                            val sameYear = c.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR)
+                            val isToday = sameYear && c.get(Calendar.DAY_OF_YEAR) == nowCal.get(Calendar.DAY_OF_YEAR)
+                            val isYesterday = c.get(Calendar.YEAR) == yesterdayCal.get(Calendar.YEAR) &&
+                                c.get(Calendar.DAY_OF_YEAR) == yesterdayCal.get(Calendar.DAY_OF_YEAR)
+                            when {
+                                isToday -> todayList.add(t)
+                                isYesterday -> yesterdayList.add(t)
+                                else -> earlierList.add(t)
                             }
                         }
+                    }
 
-                        if (selectedCategoryKey != null && !isSelectionMode) {
-                            Text(
-                                text = stringResource(R.string.see_all),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.clickable { selectedCategoryKey = null }
-                            )
-                        }
+                    buildList {
+                        if (pinnedList.isNotEmpty()) add("Pinned" to pinnedList.toList())
+                        if (todayList.isNotEmpty()) add("Today" to todayList.toList())
+                        if (yesterdayList.isNotEmpty()) add("Yesterday" to yesterdayList.toList())
+                        if (earlierList.isNotEmpty()) add("Earlier" to earlierList.toList())
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // ── MESSAGE LIST CARDS (84dp MIN HIGH) ──
-                val navPillHeightDp = LocalBromeAppearance.current.navPillHeightDp
                 PullToRefreshBox(
                     isRefreshing = isLoading,
                     onRefresh = { chatsViewModel.loadThreads() },
@@ -562,71 +576,249 @@ fun ChatsScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = (navPillHeightDp + 48).dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 140.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        // Spam Strip if spam present - shown ON TOP of all messages
-                        if (spam.isNotEmpty() && selectedCategoryKey == null && !isSelectionMode) {
-                            item(key = "spam_review_strip") {
-                                TideSpamStrip(
-                                    blockedCount = spam.size,
-                                    onReviewClick = { selectedCategoryKey = "SPAM" },
-                                    modifier = Modifier.padding(bottom = 4.dp)
+                        if (!isSelectionMode) {
+                            item(key = "otp_hero_section") {
+                                VariantBOtpBannerSection(
+                                    items = otpBannerItems,
+                                    dismissedIds = dismissedOtpIds,
+                                    onDismiss = { id -> chatsViewModel.dismissOtpBanner(id) },
+                                    onNavigateToChat = { threadId, address ->
+                                        onNavigateToChat(threadId.toString(), address, "OTP", null, null)
+                                    },
+                                    modifier = Modifier.padding(bottom = 8.dp)
                                 )
+                            }
+                            if (cleanupCandidates.isNotEmpty() && !aiBannerDismissed && searchQuery.isBlank() && selectedCategoryKey == null) {
+                                item(key = "ai_cleanup_suggestion") {
+                                    Surface(
+                                        onClick = { showAiAssistantDialog = true },
+                                        shape = RoundedCornerShape(24.dp),
+                                        color = MaterialTheme.colorScheme.secondaryContainer,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(bottom = 10.dp)
+                                            .pressScale(scaleFactor = 0.98f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(Sunny12Shape)
+                                                    .background(MaterialTheme.colorScheme.primary),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.AutoAwesome,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(19.dp).expressiveIconPulse()
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "AI found ${cleanupCandidates.size} messages to clean up",
+                                                    fontFamily = BricolageFontFamily,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 14.sp,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                )
+                                                Text(
+                                                    text = "Expired OTPs, old promos & clutter · Tap to review",
+                                                    fontFamily = FigtreeFontFamily,
+                                                    fontSize = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { aiBannerDismissed = true },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Close,
+                                                    contentDescription = "Dismiss",
+                                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
 
-                        itemsIndexed(filteredList, key = { _, thread -> thread.threadId }) { index, thread ->
-                            val isSelected = selectedThreadIds.contains(thread.threadId)
-                            val isStarred = starredThreadIds.contains(thread.threadId)
+                        if (filteredList.isEmpty()) {
+                            item(key = "empty_inbox") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 56.dp, horizontal = 24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(84.dp)
+                                            .expressiveIconSpin(durationMs = 20000)
+                                            .clip(Cookie8Shape)
+                                            .background(MaterialTheme.colorScheme.surfaceContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MarkChatRead,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .expressiveIconPulse()
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Text(
+                                        text = if (searchQuery.isNotBlank()) "No matching conversations" else "All caught up",
+                                        fontFamily = BricolageFontFamily,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 20.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = if (searchQuery.isNotBlank()) "Try a different sender or keyword." else "New messages in this category will appear here.",
+                                        fontFamily = FigtreeFontFamily,
+                                        fontSize = 14.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        } else {
+                            var runningGlobalIndex = 0
+                            groupedSections.forEach { (sectionTitle, sectionThreads) ->
+                                item(key = "header_$sectionTitle") {
+                                    Text(
+                                        text = sectionTitle.uppercase(),
+                                        fontFamily = FigtreeFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        letterSpacing = 1.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 8.dp, top = 12.dp, bottom = 6.dp)
+                                    )
+                                }
 
-                            val scrollDimModifier = Modifier.graphicsLayer {
-                                val itemInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == thread.threadId }
-                                if (itemInfo != null) {
-                                    val topOffset = itemInfo.offset.toFloat()
-                                    val fadeThresholdPx = if (itemInfo.size > 0) itemInfo.size.toFloat() else 240f
-                                    if (topOffset < 0f) {
-                                        val progress = (1f + topOffset / fadeThresholdPx).coerceIn(0f, 1f)
-                                        alpha = 0.35f + 0.65f * progress
-                                        scaleX = 0.96f + 0.04f * progress
-                                        scaleY = 0.96f + 0.04f * progress
-                                    } else {
-                                        alpha = 1.0f
-                                        scaleX = 1.0f
-                                        scaleY = 1.0f
+                                val sectionCount = sectionThreads.size
+                                val baseIndex = runningGlobalIndex
+                                runningGlobalIndex += sectionCount
+
+                                itemsIndexed(sectionThreads, key = { _, thread -> thread.threadId }) { indexInGroup, thread ->
+                                    val isSelected = selectedThreadIds.contains(thread.threadId)
+                                    val isStarred = starredThreadIds.contains(thread.threadId)
+                                    val isActionsRevealed = revealedActionsThreadId == thread.threadId
+                                    val appearanceNow = LocalBromeAppearance.current
+                                    val rowShape = expressiveGroupedShape(
+                                        index = indexInGroup,
+                                        count = sectionCount,
+                                        outerRadius = appearanceNow.cornerRadius.coerceIn(14f, 32f).dp,
+                                        innerRadius = 8.dp
+                                    )
+
+                                    val scrollDimModifier = Modifier.expressiveListScrollTransform(
+                                        listState = listState,
+                                        itemKey = thread.threadId,
+                                        style = appearanceNow.listScrollAnimation
+                                    )
+
+                                    val rowContent: @Composable () -> Unit = {
+                                        val cleanThreadAddr = com.ripple.chat.utils.MessageParser.cleanAddress(thread.address)
+                                        val threadHasScheduled = (thread.threadId in scheduledThreadIds) ||
+                                            (cleanThreadAddr != null && cleanThreadAddr in scheduledAddresses)
+                                        val threadIsMuted = remember(mutedKeys, thread.address) {
+                                            com.ripple.chat.data.ContactMuteManager.isMuted(context, thread.address)
+                                        }
+                                        TideMessageRow(
+                                            thread = thread,
+                                            index = baseIndex + indexInGroup,
+                                            searchQuery = searchQuery,
+                                            isSelected = isSelected,
+                                            isStarred = isStarred,
+                                            isUnreadTab = (selectedCategoryKey == "UNREAD"),
+                                            draftText = draftsMap[thread.threadId],
+                                            hasScheduled = threadHasScheduled,
+                                            isMuted = threadIsMuted,
+                                            itemShape = rowShape,
+                                            isActionsRevealed = isActionsRevealed,
+                                            onToggleRevealActions = { show ->
+                                                revealedActionsThreadId = if (show) thread.threadId else null
+                                            },
+                                            onAvatarClick = {
+                                                revealedActionsThreadId = null
+                                                onNavigateToProfile(thread.address)
+                                            },
+                                            onAvatarLongClick = {
+                                                revealedActionsThreadId = null
+                                                if (!isSelectionMode) {
+                                                    chatsViewModel.setSelectionMode(true)
+                                                }
+                                                chatsViewModel.toggleSelection(thread.threadId)
+                                            },
+                                            onQuickArchive = {
+                                                chatsViewModel.archiveThreads(setOf(thread.threadId))
+                                                showUndo("Archived conversation") {
+                                                    chatsViewModel.unarchiveThreads(setOf(thread.threadId))
+                                                }
+                                            },
+                                            onQuickStar = {
+                                                if (isStarred) {
+                                                    chatsViewModel.unstarThreads(setOf(thread.threadId))
+                                                    showUndo("Removed star") { chatsViewModel.starThreads(setOf(thread.threadId)) }
+                                                } else {
+                                                    chatsViewModel.starThreads(setOf(thread.threadId))
+                                                    showUndo("Starred conversation") { chatsViewModel.unstarThreads(setOf(thread.threadId)) }
+                                                }
+                                            },
+                                            onQuickDelete = {
+                                                chatsViewModel.deleteThread(thread.threadId)
+                                                showUndo("Moved conversation to Trash") {
+                                                    chatsViewModel.restoreThreads(setOf(thread.threadId))
+                                                }
+                                            },
+                                            modifier = scrollDimModifier,
+                                            onClick = {
+                                                if (isSelectionMode) {
+                                                    chatsViewModel.toggleSelection(thread.threadId)
+                                                } else {
+                                                    revealedActionsThreadId = null
+                                                    onNavigateToChat(thread.threadId.toString(), thread.address, thread.category.name, thread.contactName, thread.contactPhotoUri)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                if (selectedCategoryKey == "SPAM" && !isSelectionMode) {
+                                                    spamThreadForAction = thread
+                                                } else {
+                                                    if (!isSelectionMode) {
+                                                        chatsViewModel.setSelectionMode(true)
+                                                    }
+                                                    chatsViewModel.toggleSelection(thread.threadId)
+                                                }
+                                            }
+                                        )
+                                    }
+
+                                    Box(
+                                        modifier = expressiveItemMotion(appearanceNow.listScrollAnimation)
+                                    ) {
+                                        rowContent()
                                     }
                                 }
                             }
-
-                            TideMessageRow(
-                                thread = thread,
-                                index = index,
-                                searchQuery = searchQuery,
-                                isSelected = isSelected,
-                                isStarred = isStarred,
-                                isUnreadTab = (selectedCategoryKey == "UNREAD"),
-                                modifier = scrollDimModifier,
-                                onClick = {
-                                    if (isSelectionMode) {
-                                        chatsViewModel.toggleSelection(thread.threadId)
-                                    } else {
-                                        onNavigateToChat(thread.threadId.toString(), thread.address, thread.category.name, thread.contactName, thread.contactPhotoUri)
-                                    }
-                                },
-                                onLongClick = {
-                                    if (selectedCategoryKey == "SPAM" && !isSelectionMode) {
-                                        spamThreadForAction = thread
-                                    } else {
-                                        if (!isSelectionMode) {
-                                            chatsViewModel.setSelectionMode(true)
-                                        }
-                                        chatsViewModel.toggleSelection(thread.threadId)
-                                    }
-                                }
-                            )
                         }
                     }
                 }
+
             }
 
             // FLOATING SELECTION ACTION BAR (PART 1)
@@ -737,14 +929,16 @@ fun ChatsScreen(
                 )
             }
 
-            // UNDO SNACKBAR
+            // UNDO SNACKBAR (Standalone fallback above bottom nav)
             AnimatedVisibility(
                 visible = snackbarMessage != null && !isSelectionMode,
                 enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                 exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 100.dp)
+                    .zIndex(95f)
+                    .navigationBarsPadding()
+                    .padding(bottom = 132.dp)
                     .semantics { this.liveRegion = LiveRegionMode.Polite }
             ) {
                 snackbarMessage?.let { msg ->
@@ -779,7 +973,305 @@ fun ChatsScreen(
         )
     }
 
-    // REMINDER DIALOG (Requirement 2b)
+    // AI SEARCH & CLEANUP BOTTOM SHEET (Respects active DPI & corner radius settings; fixed height + LazyColumn prevents swipe shudder)
+    if (showAiAssistantDialog) {
+        val appearanceNow = LocalBromeAppearance.current
+        val sheetCornerDp = (themeConfig?.cornerRadius ?: appearanceNow.cornerRadius).coerceIn(16f, 36f).dp
+        val maxSheetHeightDp = (LocalConfiguration.current.screenHeightDp * 0.84f).coerceAtLeast(360f).dp
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        var aiQueryDraft by remember { mutableStateOf("") }
+        val chosenCleanupIds = remember(cleanupCandidates) {
+            mutableStateListOf<Long>().apply { addAll(cleanupCandidates.map { it.thread.threadId }) }
+        }
+        val aiMatchedThreads = remember(inboxThreads, aiQueryDraft) {
+            if (aiQueryDraft.isBlank()) emptyList()
+            else inboxThreads.filter { SmartMessageAiEngine.matchesSmartQuery(it, aiQueryDraft) }.take(25)
+        }
+        val upwardOverscrollShield = remember {
+            object : NestedScrollConnection {
+                override fun onPostScroll(
+                    consumed: androidx.compose.ui.geometry.Offset,
+                    available: androidx.compose.ui.geometry.Offset,
+                    source: NestedScrollSource
+                ): androidx.compose.ui.geometry.Offset {
+                    // Absorb upward overscroll at list bottom so the ModalBottomSheet anchor never shudders trying to move fullscreen
+                    return if (available.y < 0f) androidx.compose.ui.geometry.Offset(0f, available.y)
+                    else androidx.compose.ui.geometry.Offset.Zero
+                }
+
+                override suspend fun onPostFling(
+                    consumed: Velocity,
+                    available: Velocity
+                ): Velocity {
+                    return if (available.y < 0f) Velocity(0f, available.y)
+                    else Velocity.Zero
+                }
+            }
+        }
+        val shownCandidates = remember(cleanupCandidates) { cleanupCandidates.take(25) }
+
+        ModalBottomSheet(
+            onDismissRequest = { showAiAssistantDialog = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = sheetCornerDp, topEnd = sheetCornerDp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(maxSheetHeightDp)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(Sunny12Shape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(22.dp).expressiveIconPulse()
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "AI Search & Cleanup",
+                            fontFamily = BricolageFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 20.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Smart amount/keyword search & clutter advisor",
+                            fontFamily = FigtreeFontFamily,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(sheetCornerDp.coerceAtMost(24.dp)),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = aiQueryDraft,
+                            onValueChange = { aiQueryDraft = it },
+                            label = { Text("Search word, ₹500, over 1000, from...") },
+                            trailingIcon = {
+                                if (aiQueryDraft.isNotEmpty()) {
+                                    IconButton(onClick = { aiQueryDraft = "" }) {
+                                        Icon(Icons.Rounded.Clear, contentDescription = "Clear")
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape((sheetCornerDp * 0.65f).coerceAtLeast(12.dp)),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("over ₹500", "unread", "links", "otp", "today").forEach { preset ->
+                                val active = aiQueryDraft == preset
+                                Surface(
+                                    onClick = { aiQueryDraft = if (active) "" else preset },
+                                    shape = CircleShape,
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.height(32.dp).pressScale()
+                                ) {
+                                    Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = preset,
+                                            fontFamily = FigtreeFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp,
+                                            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .nestedScroll(upwardOverscrollShield),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp)
+                ) {
+                    if (aiQueryDraft.isNotBlank()) {
+                        item(key = "ai_matches_hdr") {
+                            Text(
+                                text = "Matches (${aiMatchedThreads.size}${if (aiMatchedThreads.size >= 25) "+" else ""})",
+                                fontFamily = FigtreeFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(vertical = 4.dp)
+                            )
+                        }
+                        if (aiMatchedThreads.isEmpty()) {
+                            item(key = "ai_matches_empty") {
+                                Surface(
+                                    shape = RoundedCornerShape(sheetCornerDp.coerceAtMost(24.dp)),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                                ) {
+                                    Text(
+                                        text = "No conversations match \"$aiQueryDraft\".",
+                                        fontFamily = FigtreeFontFamily,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(14.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            itemsIndexed(aiMatchedThreads, key = { _, t -> "match_${t.threadId}" }) { idx, t ->
+                                Surface(
+                                    onClick = {
+                                        showAiAssistantDialog = false
+                                        onNavigateToChat(t.threadId.toString(), t.address, t.category.name, t.contactName, t.contactPhotoUri)
+                                    },
+                                    shape = expressiveGroupedShape(idx, aiMatchedThreads.size, outerRadius = sheetCornerDp, innerRadius = 8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth().pressScale(scaleFactor = 0.98f)
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp)) {
+                                        Text(t.contactName ?: t.address, fontFamily = BricolageFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+                                        Text(t.body, fontFamily = FigtreeFontFamily, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "ai_cleanup_hdr") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Suggested Cleanup (${cleanupCandidates.size})",
+                                fontFamily = BricolageFontFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 16.sp
+                            )
+                            if (cleanupCandidates.isNotEmpty()) {
+                                val allChosen = chosenCleanupIds.size == cleanupCandidates.size
+                                TextButton(
+                                    onClick = {
+                                        if (allChosen) chosenCleanupIds.clear()
+                                        else {
+                                            chosenCleanupIds.clear()
+                                            chosenCleanupIds.addAll(cleanupCandidates.map { it.thread.threadId })
+                                        }
+                                    }
+                                ) {
+                                    Text(if (allChosen) "Clear All" else "Select All", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    if (shownCandidates.isEmpty()) {
+                        item(key = "ai_cleanup_empty") {
+                            Surface(
+                                shape = RoundedCornerShape(sheetCornerDp.coerceAtMost(24.dp)),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Your inbox looks tidy! No stale OTPs, spam, or old promo clutter found.",
+                                    fontFamily = FigtreeFontFamily,
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(16.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        itemsIndexed(shownCandidates, key = { _, c -> "cleanup_${c.thread.threadId}" }) { idx, candidate ->
+                            val tid = candidate.thread.threadId
+                            val checked = tid in chosenCleanupIds
+                            Surface(
+                                onClick = {
+                                    if (checked) chosenCleanupIds.remove(tid) else chosenCleanupIds.add(tid)
+                                },
+                                shape = expressiveGroupedShape(idx, shownCandidates.size, outerRadius = sheetCornerDp, innerRadius = 8.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { on ->
+                                            if (on && !checked) chosenCleanupIds.add(tid) else if (!on) chosenCleanupIds.remove(tid)
+                                        }
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(candidate.thread.contactName ?: candidate.thread.address, fontFamily = BricolageFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+                                        Text("${candidate.reason.label} · ${candidate.detail}", fontFamily = FigtreeFontFamily, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showAiAssistantDialog = false },
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f).height(48.dp)
+                    ) {
+                        Text("Close", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold)
+                    }
+                    if (chosenCleanupIds.isNotEmpty()) {
+                        Button(
+                            onClick = {
+                                val idsToTrash = chosenCleanupIds.toSet()
+                                chatsViewModel.deleteThreads(idsToTrash)
+                                showAiAssistantDialog = false
+                                showUndo("Cleaned up ${idsToTrash.size} message(s)") {
+                                    chatsViewModel.restoreThreads(idsToTrash)
+                                }
+                            },
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1.4f).height(48.dp).pressScale()
+                        ) {
+                            Text("Clean Up (${chosenCleanupIds.size})", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if (showReminderDialog && selectedThreadIds.isNotEmpty()) {
         val idsToRemind = selectedThreadIds.toList()
         ReminderOptionDialog(
@@ -817,7 +1309,7 @@ fun ChatsScreen(
             text = {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
                         text = targetSpam.body.take(120),
@@ -958,7 +1450,7 @@ fun ReminderOptionDialog(
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     "Select when you want to be notified about these messages:",

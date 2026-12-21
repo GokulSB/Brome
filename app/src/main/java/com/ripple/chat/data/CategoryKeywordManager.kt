@@ -18,6 +18,13 @@ object CategoryKeywordManager {
         _keywordsVersion.value += 1
     }
 
+    sealed class KeywordAssignResult {
+        data object Added : KeywordAssignResult()
+        data object AlreadyInCategory : KeywordAssignResult()
+        data class Conflict(val existingCategory: String) : KeywordAssignResult()
+        data object Blank : KeywordAssignResult()
+    }
+
     // Default text classifier keywords for each category - clean, non-clashing main defaults
     val DEFAULT_KEYWORDS: Map<String, List<String>> = mapOf(
         "OTP" to listOf(
@@ -210,24 +217,32 @@ object CategoryKeywordManager {
     }
 
     /**
-     * Adds a keyword to a category. Returns true if added.
+     * Adds a keyword to [category] while enforcing strict uniqueness across all categories.
      */
-    fun addKeyword(context: Context, category: String, keyword: String): Boolean {
+    fun addKeywordUnique(context: Context, category: String, keyword: String): KeywordAssignResult {
         val clean = keyword.trim().lowercase()
-        if (clean.isBlank()) return false
-
+        if (clean.isBlank()) return KeywordAssignResult.Blank
+        if (existsInCurrentCategory(context, category, clean)) {
+            return KeywordAssignResult.AlreadyInCategory
+        }
+        val conflict = findConflictCategory(context, category, clean)
+        if (conflict != null) {
+            return KeywordAssignResult.Conflict(conflict)
+        }
         val catKey = category.uppercase()
         val map = loadStoredMap(context)
         val currentList = (map[catKey] ?: DEFAULT_KEYWORDS[catKey] ?: emptyList()).toMutableList()
-
-        if (currentList.any { it.equals(clean, ignoreCase = true) }) {
-            return false // Already exists
-        }
-
         currentList.add(clean)
         map[catKey] = currentList
         saveStoredMap(context, map)
-        return true
+        return KeywordAssignResult.Added
+    }
+
+    /**
+     * Adds a keyword to a category, enforcing cross-category uniqueness. Returns true if added.
+     */
+    fun addKeyword(context: Context, category: String, keyword: String): Boolean {
+        return addKeywordUnique(context, category, keyword) is KeywordAssignResult.Added
     }
 
     /**
@@ -264,9 +279,13 @@ object CategoryKeywordManager {
         val catKey = categoryKey.uppercase()
         val map = loadStoredMap(context)
         val list = (map[catKey] ?: emptyList()).toMutableList()
+        val allExisting = getAllKeywords(context)
         initialKeywords.forEach { kw ->
             val clean = kw.trim().lowercase()
-            if (clean.isNotBlank() && !list.any { it.equals(clean, ignoreCase = true) }) {
+            val usedElsewhere = allExisting.any { (existingCat, kws) ->
+                !existingCat.equals(catKey, ignoreCase = true) && kws.any { it.equals(clean, ignoreCase = true) }
+            }
+            if (clean.isNotBlank() && !usedElsewhere && !list.any { it.equals(clean, ignoreCase = true) }) {
                 list.add(clean)
             }
         }

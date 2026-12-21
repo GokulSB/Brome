@@ -1,5 +1,6 @@
 package com.ripple.chat.ui.chat
 
+import com.ripple.chat.ui.components.BromeHeaderIconButton
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -41,12 +42,13 @@ import java.util.Locale
 @Composable
 fun OtpScreen(
     otpItems: List<OtpBannerItem>,
+    historyThreads: List<com.ripple.chat.data.ChatThread> = emptyList(),
     onBack: () -> Unit,
     onNavigateToChat: (Long, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val dark = isSystemInDarkTheme()
+    val dark = LocalIsDarkTheme.current
     val otpQuad = BromeCategoryColors.getColors(SmsCategory.OTP, dark)
 
     var currentTime by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -68,184 +70,201 @@ fun OtpScreen(
     }
 
     val activeUnexpired = remember(otpItems, currentTime, usedCodeIds) {
-        otpItems.filter { it.id !in usedCodeIds && currentTime <= it.expiresAt }
+        otpItems.filter { it.id !in usedCodeIds && currentTime < it.expiresAt }
     }
 
     val heroItem = activeUnexpired.firstOrNull()
     val earlierItems = remember(otpItems, heroItem) {
         if (heroItem != null) otpItems.filter { it.id != heroItem.id } else otpItems
     }
+    val combinedEarlier = remember(earlierItems, historyThreads, heroItem) {
+        val activeThreadIds = (earlierItems.map { it.threadId } + listOfNotNull(heroItem?.threadId)).toSet()
+        val historicalConverted = historyThreads
+            .filter { it.threadId !in activeThreadIds }
+            .take(30)
+            .mapNotNull { thread ->
+                val parsed = com.ripple.chat.utils.OtpParser.parseOtp(thread.body, thread.date)
+                val code = parsed?.code ?: Regex("\\b\\d{4,8}\\b").find(thread.body)?.value
+                if (code != null) {
+                    OtpBannerItem(
+                        id = "hist_${thread.threadId}_${thread.date}",
+                        threadId = thread.threadId,
+                        sender = thread.contactName ?: thread.address,
+                        code = code,
+                        expiresAt = thread.date,
+                        durationMs = parsed?.durationMs ?: 0L,
+                        usedDefaultExpiry = true,
+                        receivedAt = thread.date,
+                        fullText = thread.body
+                    )
+                } else null
+            }
+        earlierItems + historicalConverted
+    }
 
     val bromeSettings = remember { com.ripple.chat.data.BromeSettings(context) }
     val appearance by bromeSettings.appearanceFlow.collectAsState(initial = com.ripple.chat.data.BromeAppearance())
+
+    val otpAutoDeleteSubtitle = when (appearance.otpAutoDelete) {
+        com.ripple.chat.data.OtpAutoDeleteTime.NEVER -> "Auto-delete disabled"
+        else -> "Auto-clears after ${appearance.otpAutoDelete.label}"
+    }
+    val wellTextColor = if (dark) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
 
     Box(modifier = modifier.fillMaxSize().statusBarsPadding()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
         ) {
-            // Header Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = onBack,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.size(52.dp).pressScale()
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Back",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
+            Spacer(modifier = Modifier.height(10.dp))
 
-                Spacer(modifier = Modifier.width(16.dp))
+            com.ripple.chat.ui.components.ExpressiveScreenHeader(
+                eyebrow = "VERIFICATION",
+                title = "OTP Codes",
+                subtitle = otpAutoDeleteSubtitle,
+                onBack = onBack
+            )
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "OTP",
-                        fontFamily = BricolageFontFamily,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 34.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    val otpAutoDeleteSubtitle = when (appearance.otpAutoDelete) {
-                        com.ripple.chat.data.OtpAutoDeleteTime.NEVER -> "Auto-delete disabled"
-                        else -> "Auto-clears after ${appearance.otpAutoDelete.label}"
-                    }
-                    Text(
-                        text = otpAutoDeleteSubtitle,
-                        fontFamily = FigtreeFontFamily,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 80.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                contentPadding = PaddingValues(bottom = 120.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                // HERO CARD FOR NEWEST UNEXPIRED CODE
+                // HERO CARD FOR NEWEST UNEXPIRED CODE (Individual Digit Tiles)
                 if (heroItem != null) {
                     item {
                         val remainingMs = (heroItem.expiresAt - currentTime).coerceAtLeast(0L)
-                        val progress = if (heroItem.durationMs > 0) {
-                            (remainingMs.toFloat() / heroItem.durationMs.toFloat()).coerceIn(0f, 1f)
-                        } else 0f
-
                         val mins = remainingMs / 60000
                         val secs = (remainingMs % 60000) / 1000
                         val timeStr = String.format(Locale.US, "%d:%02d", mins, secs)
 
                         Surface(
-                            shape = getTideCornerShape(0, baseRadius = 30.dp, sharpRadius = 10.dp),
-                            color = otpQuad.container,
+                            shape = RoundedCornerShape(32.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .padding(bottom = 10.dp)
                                 .clickable { onNavigateToChat(heroItem.threadId, heroItem.sender) }
                         ) {
-                            Column(modifier = Modifier.padding(20.dp)) {
+                            Column(modifier = Modifier.padding(16.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(Clover3Shape)
-                                            .background(otpQuad.accent),
+                                            .size(48.dp)
+                                            .clip(ExpressiveShieldBadgeShape)
+                                            .background(MaterialTheme.colorScheme.tertiary),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            Icons.Rounded.VpnKey,
+                                            Icons.Rounded.VerifiedUser,
                                             contentDescription = null,
-                                            tint = otpQuad.onAccent,
-                                            modifier = Modifier.size(22.dp)
+                                            tint = MaterialTheme.colorScheme.onTertiary,
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
 
-                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = heroItem.sender,
+                                            fontFamily = BricolageFontFamily,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 16.sp,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Active OTP · auto-expires",
+                                            fontFamily = FigtreeFontFamily,
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
+                                        )
+                                    }
 
-                                    Text(
-                                        text = heroItem.sender,
-                                        fontFamily = BricolageFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 18.sp,
-                                        color = otpQuad.onContainer,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                        modifier = Modifier.height(36.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                            )
+                                            Text(
+                                                text = timeStr,
+                                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.sp,
+                                                color = wellTextColor
+                                            )
+                                        }
+                                    }
                                 }
 
-                                Spacer(modifier = Modifier.height(16.dp))
+                                Spacer(modifier = Modifier.height(14.dp))
 
-                                // Code in Bricolage 800 60sp with 2sp letter spacing
-                                Text(
-                                    text = heroItem.code,
-                                    fontFamily = BricolageFontFamily,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 54.sp,
-                                    letterSpacing = 2.sp,
-                                    color = otpQuad.onContainer,
-                                    modifier = Modifier.align(Alignment.CenterHorizontally)
-                                )
-
-                                Spacer(modifier = Modifier.height(16.dp))
-
-                                // 10dp Expiry Progress Bar
-                                Column(modifier = Modifier.fillMaxWidth()) {
+                                val chars = heroItem.code.trim().toList()
+                                if (chars.size in 4..8) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Text(
-                                            text = "Expires in $timeStr",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = FigtreeFontFamily,
-                                            color = otpQuad.onContainer.copy(alpha = 0.8f)
-                                        )
+                                        chars.forEach { ch ->
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                                modifier = Modifier.weight(1f).height(56.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        text = ch.toString(),
+                                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 26.sp,
+                                                        color = wellTextColor
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
-
-                                    Spacer(modifier = Modifier.height(6.dp))
-
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(10.dp)
-                                            .clip(CircleShape)
-                                            .background(otpQuad.accent.copy(alpha = 0.3f))
+                                } else {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                        modifier = Modifier.fillMaxWidth().height(56.dp)
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxHeight()
-                                                .fillMaxWidth(progress)
-                                                .clip(CircleShape)
-                                                .background(otpQuad.accent)
-                                        )
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = heroItem.code,
+                                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 24.sp,
+                                                letterSpacing = 3.sp,
+                                                color = wellTextColor
+                                            )
+                                        }
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(20.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
 
-                                // Buttons Row: Full width "Copy code" pill + "Mark used" pill
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Surface(
                                         onClick = {
@@ -265,14 +284,14 @@ fun OtpScreen(
                                                 if (isCopiedHero) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(18.dp)
+                                                modifier = Modifier.size(20.dp)
                                             )
-                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
                                             Text(
                                                 text = if (isCopiedHero) "Copied!" else "Copy code",
                                                 fontFamily = FigtreeFontFamily,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 15.sp,
                                                 color = MaterialTheme.colorScheme.onPrimary
                                             )
                                         }
@@ -282,8 +301,8 @@ fun OtpScreen(
                                         onClick = {
                                             usedCodeIds = usedCodeIds + heroItem.id
                                         },
-                                        shape = CircleShape,
-                                        color = otpQuad.accent.copy(alpha = 0.25f),
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
                                         modifier = Modifier.height(48.dp).pressScale()
                                     ) {
                                         Box(
@@ -295,7 +314,7 @@ fun OtpScreen(
                                                 fontFamily = FigtreeFontFamily,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 13.sp,
-                                                color = otpQuad.onContainer
+                                                color = wellTextColor
                                             )
                                         }
                                     }
@@ -305,107 +324,109 @@ fun OtpScreen(
                     }
                 }
 
-                // EARLIER TODAY SECTION
-                if (earlierItems.isNotEmpty()) {
+                // EARLIER TODAY / RECENT OTP MESSAGES SECTION (Segmented M3 Expressive Cards)
+                if (combinedEarlier.isNotEmpty()) {
                     item {
                         Text(
-                            text = "EARLIER TODAY",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = if (earlierItems.isNotEmpty()) "EARLIER & RECENT OTP MESSAGES" else "RECENT OTP MESSAGES",
+                            fontFamily = FigtreeFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            letterSpacing = 1.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 8.dp)
+                            modifier = Modifier.padding(start = 8.dp, top = 8.dp, bottom = 6.dp)
                         )
                     }
 
-                    item {
+                    items(combinedEarlier.size) { idx ->
+                        val item = combinedEarlier[idx]
+                        val isExpired = currentTime > item.expiresAt
+                        val isUsed = usedCodeIds.contains(item.id)
+                        val isInactive = isExpired || isUsed
+
                         Surface(
-                            shape = getTideCornerShape(1, baseRadius = 30.dp, sharpRadius = 10.dp),
+                            shape = expressiveGroupedShape(idx, combinedEarlier.size, outerRadius = 28.dp, innerRadius = 8.dp),
                             color = MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onNavigateToChat(item.threadId, item.sender) }
                         ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                earlierItems.forEachIndexed { idx, item ->
-                                    val isExpired = currentTime > item.expiresAt
-                                    val isUsed = usedCodeIds.contains(item.id)
-                                    val isInactive = isExpired || isUsed
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(ExpressiveShieldBadgeShape)
+                                        .background(if (isInactive) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.VpnKey,
+                                        contentDescription = null,
+                                        tint = if (isInactive) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
 
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 64.dp)
-                                            .clickable { onNavigateToChat(item.threadId, item.sender) },
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .clip(Clover3Shape)
-                                                .background(if (isInactive) MaterialTheme.colorScheme.outline.copy(alpha = 0.3f) else otpQuad.accent),
-                                            contentAlignment = Alignment.Center
+                                Spacer(modifier = Modifier.width(14.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.sender,
+                                        fontFamily = BricolageFontFamily,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 15.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = item.code,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp,
+                                        letterSpacing = 1.5.sp,
+                                        color = if (isInactive) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                                        textDecoration = if (isInactive) TextDecoration.LineThrough else TextDecoration.None
+                                    )
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (isUsed || isExpired) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh
                                         ) {
-                                            Icon(
-                                                Icons.Rounded.VpnKey,
-                                                contentDescription = null,
-                                                tint = if (isInactive) MaterialTheme.colorScheme.onSurfaceVariant else otpQuad.onAccent,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.width(12.dp))
-
-                                        Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = item.sender,
-                                                fontFamily = BricolageFontFamily,
+                                                text = if (isUsed) "Used" else "Expired",
+                                                fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                fontSize = 15.sp,
-                                                color = MaterialTheme.colorScheme.onSurface
+                                                fontFamily = FigtreeFontFamily,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                             )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = item.code,
-                                                fontFamily = BricolageFontFamily,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 16.sp,
-                                                letterSpacing = 1.sp,
-                                                color = if (isInactive) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                                                textDecoration = if (isInactive) TextDecoration.LineThrough else TextDecoration.None
-                                            )
-                                        }
-
-                                        if (isUsed) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.surfaceContainerHigh
-                                            ) {
-                                                Text(
-                                                    text = "Used",
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                )
-                                            }
-                                        } else if (isExpired) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = MaterialTheme.colorScheme.surfaceContainerHigh
-                                            ) {
-                                                Text(
-                                                    text = "Expired",
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                )
-                                            }
                                         }
                                     }
-
-                                    if (idx < earlierItems.size - 1) {
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(vertical = 4.dp),
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
-                                        )
+                                    Surface(
+                                        onClick = { copyToClipboard(context, item.code) },
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        modifier = Modifier.size(36.dp).pressScale()
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Rounded.ContentCopy,
+                                                contentDescription = "Copy ${item.code}",
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -418,7 +439,7 @@ fun OtpScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 16.dp),
+                            .padding(top = 18.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {

@@ -1,5 +1,7 @@
 package com.ripple.chat.ui.contacts
 
+import com.ripple.chat.ui.components.BromeHeaderContainer
+import com.ripple.chat.ui.components.BromeBodyContainer
 import android.Manifest
 import android.app.Application
 import android.content.Context
@@ -20,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Message
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -193,49 +196,37 @@ fun ContactsScreen(
     val alphabet = remember { ('A'..'Z').toList() }
 
     Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+        Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Title "Contacts" + Add Contact Circle Button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.contacts_title),
-                    fontFamily = BricolageFontFamily,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 40.sp,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-
-                Surface(
-                    onClick = { /* Add contact */ },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.size(52.dp).pressScale()
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.PersonAdd,
-                            contentDescription = "Add Contact",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+            com.ripple.chat.ui.components.ExpressiveScreenHeader(
+                eyebrow = "DIRECTORY",
+                title = stringResource(R.string.contacts_title),
+                actions = {
+                    com.ripple.chat.ui.components.BromeHeaderIconButton(
+                        onClick = {
+                            try {
+                                val insertIntent = android.content.Intent(android.content.Intent.ACTION_INSERT).apply {
+                                    type = android.provider.ContactsContract.Contacts.CONTENT_TYPE
+                                }
+                                context.startActivity(insertIntent)
+                            } catch (_: Exception) {}
+                        },
+                        icon = Icons.Rounded.PersonAdd,
+                        contentDescription = "Add Contact"
+                    )
                 }
-            }
+            )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // Search Pill (52dp)
+            // Search Pill (48dp)
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainer,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(48.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -254,9 +245,9 @@ fun ContactsScreen(
                         if (searchQuery.isEmpty()) {
                             Text(
                                 "Search contacts",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                 fontFamily = FigtreeFontFamily,
-                                fontSize = 15.sp
+                                fontSize = 14.sp
                             )
                         }
                         BasicTextField(
@@ -266,7 +257,7 @@ fun ContactsScreen(
                             textStyle = LocalTextStyle.current.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontFamily = FigtreeFontFamily,
-                                fontSize = 15.sp
+                                fontSize = 14.sp
                             ),
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -274,20 +265,20 @@ fun ContactsScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             if (!hasPermission) {
                 // Permission Card
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth().padding(top = 20.dp)
+                    shape = RoundedCornerShape(32.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
                         Text(
                             text = "Contacts Permission Required",
                             fontFamily = BricolageFontFamily,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.ExtraBold,
                             fontSize = 20.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -309,19 +300,22 @@ fun ContactsScreen(
                     }
                 }
             } else {
-                Row(modifier = Modifier.fillMaxSize()) {
+                Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
                     Column(modifier = Modifier.weight(1f)) {
                         // FREQUENT Row
                         if (frequentContacts.isNotEmpty() && searchQuery.isBlank()) {
                             Text(
                                 text = "FREQUENT",
-                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FigtreeFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                letterSpacing = 1.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(bottom = 10.dp)
+                                modifier = Modifier.padding(start = 4.dp, bottom = 10.dp)
                             )
 
                             LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 modifier = Modifier.padding(bottom = 16.dp)
                             ) {
                                 items(frequentContacts, key = { "freq_${it.id}" }) { contact ->
@@ -330,7 +324,7 @@ fun ContactsScreen(
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         modifier = Modifier
-                                            .width(60.dp)
+                                            .width(62.dp)
                                             .clickable {
                                                 val clean = com.ripple.chat.utils.MessageParser.cleanAddress(contact.number) ?: contact.number
                                                 val threadId = try { android.provider.Telephony.Threads.getOrCreateThreadId(context, clean) } catch (_: Exception) { -1L }
@@ -344,12 +338,12 @@ fun ContactsScreen(
                                             photoUri = contact.photoUri,
                                             size = 56.dp
                                         )
-                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Spacer(modifier = Modifier.height(5.dp))
                                         Text(
                                             text = firstName,
                                             fontSize = 12.sp,
                                             fontFamily = FigtreeFontFamily,
-                                            fontWeight = FontWeight.Medium,
+                                            fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -361,22 +355,36 @@ fun ContactsScreen(
 
                         Text(
                             text = "ALL CONTACTS",
-                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FigtreeFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            letterSpacing = 1.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 8.dp)
+                            modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
                         )
 
-                        // ALL CONTACTS List (64dp rows)
-                        val navPillHeightDp = LocalBromeAppearance.current.navPillHeightDp
+                        // ALL CONTACTS Segmented M3 Expressive List
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = (navPillHeightDp + 48).dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            contentPadding = PaddingValues(bottom = 120.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             itemsIndexed(filteredContacts, key = { _, c -> c.id }) { index, contact ->
                                 val maskedNumber = maskPhoneNumber(contact.number)
+                                val avatarShape = when (index % 4) {
+                                    0 -> CircleShape
+                                    1 -> RoundedCornerShape(18.dp)
+                                    2 -> ExpressiveDiagonalLeafShape
+                                    else -> ExpressiveOrganicEggShape
+                                }
+                                val (avBg, avFg) = when (index % 3) {
+                                    0 -> Pair(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+                                    1 -> Pair(MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
+                                    else -> Pair(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                                }
 
+                                val scrollAnim = LocalBromeAppearance.current.listScrollAnimation
                                 Surface(
                                     onClick = {
                                         val clean = com.ripple.chat.utils.MessageParser.cleanAddress(contact.number) ?: contact.number
@@ -384,21 +392,45 @@ fun ContactsScreen(
                                         val targetId = if (threadId > 0) threadId.toString() else clean
                                         onNavigateToChat(targetId, clean, contact.name, contact.photoUri)
                                     },
-                                    shape = getTideCornerShape(index, baseRadius = 24.dp, sharpRadius = 10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    modifier = Modifier.fillMaxWidth().height(64.dp).pressScale()
+                                    shape = expressiveGroupedShape(index, filteredContacts.size, outerRadius = 28.dp, innerRadius = 8.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 76.dp)
+                                        .expressiveListScrollTransform(listState, contact.id, scrollAnim)
+                                        .then(expressiveItemMotion(scrollAnim))
+                                        .pressScale()
                                 ) {
                                     Row(
                                         modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(horizontal = 14.dp),
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        VariantBShapedAvatar(
-                                            name = contact.name,
-                                            photoUri = contact.photoUri,
-                                            size = 48.dp
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(50.dp)
+                                                .clip(avatarShape)
+                                                .background(avBg),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (!contact.photoUri.isNullOrBlank()) {
+                                                coil.compose.AsyncImage(
+                                                    model = contact.photoUri,
+                                                    contentDescription = contact.name,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = contact.name.trim().firstOrNull()?.uppercase() ?: "?",
+                                                    fontFamily = BricolageFontFamily,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 19.sp,
+                                                    color = avFg
+                                                )
+                                            }
+                                        }
 
                                         Spacer(modifier = Modifier.width(14.dp))
 
@@ -406,8 +438,8 @@ fun ContactsScreen(
                                             Text(
                                                 text = contact.name,
                                                 fontFamily = BricolageFontFamily,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 17.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 16.sp,
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -428,16 +460,18 @@ fun ContactsScreen(
                                                 val targetId = if (threadId > 0) threadId.toString() else clean
                                                 onNavigateToChat(targetId, clean, contact.name, contact.photoUri)
                                             },
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(44.dp)
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            modifier = Modifier.size(44.dp).pressScale()
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Icon(
-                                                    Icons.Rounded.Message,
+                                                    Icons.AutoMirrored.Rounded.Message,
                                                     contentDescription = "Message",
-                                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                                    modifier = Modifier.size(20.dp)
+                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier
+                                                        .size(20.dp)
+                                                        .expressiveIconPulse(minScale = 0.94f, maxScale = 1.06f, durationMs = 2600)
                                                 )
                                             }
                                         }

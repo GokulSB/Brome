@@ -1,11 +1,21 @@
 package com.ripple.chat.ui.chat
 
 import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.provider.Telephony
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ripple.chat.data.MessageDeliveryStatus
+import com.ripple.chat.data.RichAttachment
+import com.ripple.chat.data.ScheduledMessage
+import com.ripple.chat.data.ScheduledSmsManager
+import com.ripple.chat.data.SmsRepository
+import com.ripple.chat.data.TrashManager
 import com.ripple.chat.receiver.SmsStatusReceiver
+import java.io.File
+import java.io.FileOutputStream
 import com.ripple.chat.sms.AddressNormalizer
 import com.ripple.chat.sms.SendResult
 import com.ripple.chat.sms.SmsSender
@@ -41,6 +51,11 @@ class ChatDetailViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     private val smsSender = SmsSender(application)
+    private val scheduledManager = ScheduledSmsManager(application)
+    private val trashManager = TrashManager(application)
+    private val smsRepository = SmsRepository(application)
+    private val starredPrefs = application.getSharedPreferences("starred_prefs", Context.MODE_PRIVATE)
+    private val archivedPrefs = application.getSharedPreferences("archived_prefs", Context.MODE_PRIVATE)
 
     private var currentThreadId: String? = null
     private var currentAddress: String? = null
@@ -171,6 +186,279 @@ class ChatDetailViewModel(application: Application) : AndroidViewModel(applicati
 
     private val _selectedSim = MutableStateFlow(1)
     val selectedSim: StateFlow<Int> = _selectedSim.asStateFlow()
+
+    private val _isStarred = MutableStateFlow(false)
+    val isStarred: StateFlow<Boolean> = _isStarred.asStateFlow()
+
+    private val _isArchived = MutableStateFlow(false)
+    val isArchived: StateFlow<Boolean> = _isArchived.asStateFlow()
+
+    private val _isBlocked = MutableStateFlow(false)
+    val isBlocked: StateFlow<Boolean> = _isBlocked.asStateFlow()
+
+    private val _scheduledMessages = MutableStateFlow<List<ScheduledMessage>>(emptyList())
+    val scheduledMessages: StateFlow<List<ScheduledMessage>> = _scheduledMessages.asStateFlow()
+
+    private val _attachmentsMap = MutableStateFlow<Map<Long, RichAttachment>>(emptyMap())
+    val attachmentsMap: StateFlow<Map<Long, RichAttachment>> = _attachmentsMap.asStateFlow()
+
+    private val _loadedDraft = MutableStateFlow<String?>(null)
+    val loadedDraft: StateFlow<String?> = _loadedDraft.asStateFlow()
+
+    fun refreshThreadMeta(threadId: Long, address: String?) {
+        if (threadId > 0L) {
+            val starredSet = starredPrefs.getStringSet("starred_ids", emptySet()) ?: emptySet()
+            _isStarred.value = starredSet.contains(threadId.toString())
+            val archivedSet = archivedPrefs.getStringSet("archived_ids", emptySet()) ?: emptySet()
+            _isArchived.value = archivedSet.contains(threadId.toString())
+        }
+        val targetAddr = address ?: currentAddress ?: contactInfo.value?.number
+        _isBlocked.value = smsRepository.isBlocked(targetAddr)
+        _scheduledMessages.value = scheduledManager.getScheduledForThread(threadId, address)
+        _attachmentsMap.value = scheduledManager.getAttachmentsMap() + _attachmentsMap.value.filterKeys { it < 0L }
+    }
+
+    fun loadInitialDraft(threadId: String, address: String?): String {
+        val tid = threadId.toLongOrNull() ?: currentThreadId?.toLongOrNull() ?: 0L
+        val d = com.ripple.chat.data.DraftsManager.getDraft(getApplication(), tid, address)
+        _loadedDraft.value = d
+        return d
+    }
+
+    fun saveDraft(threadId: String, address: String?, text: String) {
+        val tid = currentThreadId?.toLongOrNull() ?: threadId.toLongOrNull() ?: 0L
+        val targetAddr = address ?: currentAddress ?: contactInfo.value?.number
+        com.ripple.chat.data.DraftsManager.saveDraft(getApplication(), tid, targetAddr, text)
+    }
+
+    fun clearDraft(threadId: String, address: String?) {
+        val tid = currentThreadId?.toLongOrNull() ?: threadId.toLongOrNull() ?: 0L
+        val targetAddr = address ?: currentAddress ?: contactInfo.value?.number
+        com.ripple.chat.data.DraftsManager.clearDraft(getApplication(), tid, targetAddr)
+    }
+
+    fun toggleBlockAddress() {
+        val targetAddr = currentAddress ?: contactInfo.value?.number ?: return
+        if (_isBlocked.value) {
+            smsRepository.unblockAddress(targetAddr)
+            _isBlocked.value = false
+        } else {
+            smsRepository.blockAddress(targetAddr)
+            _isBlocked.value = true
+        }
+        getApplication<Application>().sendBroadcast(Intent("com.ripple.chat.NEW_SMS").apply {
+            setPackage(getApplication<Application>().packageName)
+        })
+    }
+
+    fun toggleStar() {
+        val tid = currentThreadId?.toLongOrNull() ?: return
+        if (tid <= 0L) return
+        val current = starredPrefs.getStringSet("starred_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        val key = tid.toString()
+        val next = if (current.contains(key)) {
+            current.remove(key)
+            false
+        } else {
+            current.add(key)
+            true
+        }
+        starredPrefs.edit().putStringSet("starred_ids", current).apply()
+        _isStarred.value = next
+    }
+
+    fun toggleArchive() {
+        val tid = currentThreadId?.toLongOrNull() ?: return
+        if (tid <= 0L) return
+        val current = archivedPrefs.getStringSet("archived_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        val key = tid.toString()
+        val next = if (current.contains(key)) {
+            current.remove(key)
+            false
+        } else {
+            current.add(key)
+            true
+        }
+        archivedPrefs.edit().putStringSet("archived_ids", current).apply()
+        _isArchived.value = next
+    }
+
+    fun deleteCurrentThread() {
+        val tid = currentThreadId?.toLongOrNull() ?: return
+        if (tid <= 0L) return
+        trashManager.softDelete(tid)
+        getApplication<Application>().sendBroadcast(Intent("com.ripple.chat.NEW_SMS").apply {
+            setPackage(getApplication<Application>().packageName)
+        })
+    }
+
+    fun markCurrentThreadAsSpam() {
+        val tid = currentThreadId?.toLongOrNull() ?: -1L
+        val addr = currentAddress ?: contactInfo.value?.number
+        val addrs = if (!addr.isNullOrBlank()) setOf(addr) else emptySet()
+        val ids = if (tid > 0L) setOf(tid) else emptySet()
+        smsRepository.markAsSpam(ids, addrs)
+        getApplication<Application>().sendBroadcast(Intent("com.ripple.chat.NEW_SMS").apply {
+            setPackage(getApplication<Application>().packageName)
+        })
+    }
+
+    fun deleteMessages(messageIds: Set<Long>) {
+        if (messageIds.isEmpty()) return
+        val app = getApplication<Application>()
+        _messages.value = _messages.value.filter { it.id !in messageIds }
+        viewModelScope.launch(Dispatchers.IO) {
+            messageIds.forEach { msgId ->
+                try {
+                    when {
+                        msgId <= com.ripple.chat.data.SimSmsHelper.SIM_MESSAGE_ID_BASE && msgId > -10_000_000L -> {
+                            com.ripple.chat.data.SimSmsHelper.deleteSimMessageByUiId(app, msgId)
+                        }
+                        msgId <= -10_000_000L -> {
+                            val mmsId = -(msgId + 10_000_000L)
+                            app.contentResolver.delete(
+                                Telephony.Mms.CONTENT_URI,
+                                "${Telephony.Mms._ID} = ?",
+                                arrayOf(mmsId.toString())
+                            )
+                        }
+                        else -> {
+                            app.contentResolver.delete(
+                                Telephony.Sms.CONTENT_URI,
+                                "${Telephony.Sms._ID} = ?",
+                                arrayOf(msgId.toString())
+                            )
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+            app.sendBroadcast(Intent("com.ripple.chat.NEW_SMS").apply { setPackage(app.packageName) })
+        }
+    }
+
+    fun forwardMessageTo(targetAddress: String, body: String) {
+        if (targetAddress.isBlank() || body.isBlank()) return
+        val subId = getSubIdForSim(_selectedSim.value)
+        viewModelScope.launch {
+            smsSender.send(rawTo = targetAddress, body = body, subId = subId)
+            getApplication<Application>().sendBroadcast(Intent("com.ripple.chat.NEW_SMS").apply {
+                setPackage(getApplication<Application>().packageName)
+            })
+        }
+    }
+
+    fun scheduleMessage(body: String, sendAtMs: Long, threadId: String, fallbackAddress: String?) {
+        if (body.isBlank()) return
+        val targetAddr = fallbackAddress?.takeIf { it.isNotBlank() }
+            ?: currentAddress?.takeIf { it.isNotBlank() }
+            ?: contactInfo.value?.number?.takeIf { it.isNotBlank() }
+            ?: return
+        val numTid = currentThreadId?.toLongOrNull() ?: threadId.toLongOrNull() ?: 0L
+        val subId = getSubIdForSim(_selectedSim.value)
+        val recipients = targetAddr.split(Regex("[,;]+")).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        recipients.forEach { recipient ->
+            scheduledManager.schedule(numTid, recipient, body, sendAtMs, subId)
+        }
+        refreshThreadMeta(numTid, targetAddr)
+    }
+
+    fun cancelScheduledMessage(id: String) {
+        scheduledManager.cancel(id)
+        val numTid = currentThreadId?.toLongOrNull() ?: 0L
+        refreshThreadMeta(numTid, currentAddress)
+    }
+
+    fun sendScheduledNow(item: ScheduledMessage) {
+        scheduledManager.cancel(item.id)
+        sendMessage(item.body, item.threadId.toString(), item.address)
+        refreshThreadMeta(item.threadId, item.address)
+    }
+
+    fun sendRichAttachment(
+        uri: Uri,
+        mimeType: String,
+        displayName: String,
+        caption: String,
+        durationSec: Int,
+        threadId: String,
+        fallbackAddress: String?
+    ) {
+        val context = getApplication<Application>()
+        val targetAddr = fallbackAddress?.takeIf { it.isNotBlank() }
+            ?: currentAddress?.takeIf { it.isNotBlank() }
+            ?: contactInfo.value?.number?.takeIf { it.isNotBlank() }
+            ?: return
+        val numTid = currentThreadId?.toLongOrNull() ?: threadId.toLongOrNull() ?: 0L
+        val subId = getSubIdForSim(_selectedSim.value)
+
+        viewModelScope.launch {
+            val savedPath = withContext(Dispatchers.IO) {
+                try {
+                    val dir = File(context.filesDir, "attachments").apply { mkdirs() }
+                    val ext = when {
+                        mimeType.startsWith("audio/") -> "m4a"
+                        mimeType.startsWith("image/") -> "jpg"
+                        else -> "bin"
+                    }
+                    val dest = File(dir, "att_${System.currentTimeMillis()}.$ext")
+                    if (uri.scheme == "file" && uri.path != null) {
+                        File(uri.path!!).copyTo(dest, overwrite = true)
+                    } else {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            FileOutputStream(dest).use { output -> input.copyTo(output) }
+                        }
+                    }
+                    dest.absolutePath
+                } catch (_: Exception) {
+                    uri.toString()
+                }
+            }
+
+            val label = when {
+                mimeType.startsWith("audio/") -> "Voice note (${durationSec}s)"
+                mimeType.startsWith("image/") -> "Photo: $displayName"
+                else -> "Attachment: $displayName"
+            }
+            val msgBody = if (caption.isNotBlank()) "$caption\n[$label]" else "[$label]"
+            val mediaFileObj = File(savedPath).takeIf { it.exists() }
+            val recipients = targetAddr.split(Regex("[,;]+")).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            val primaryRecipient = recipients.firstOrNull() ?: return@launch
+            val result = smsSender.sendMultimedia(
+                rawTo = primaryRecipient,
+                body = msgBody,
+                mediaFile = mediaFileObj,
+                mediaMimeType = mimeType,
+                subId = subId
+            )
+            if (recipients.size > 1) {
+                recipients.drop(1).forEach { extraRecipient ->
+                    smsSender.sendMultimedia(
+                        rawTo = extraRecipient,
+                        body = msgBody,
+                        mediaFile = mediaFileObj,
+                        mediaMimeType = mimeType,
+                        subId = subId
+                    )
+                }
+            }
+            val savedId = when (result) {
+                is SendResult.Queued -> result.messageId
+                is SendResult.Failed -> result.messageId
+                else -> System.currentTimeMillis()
+            }
+            val att = RichAttachment(
+                msgId = savedId,
+                threadId = numTid,
+                localPath = savedPath,
+                mimeType = mimeType,
+                displayName = displayName,
+                durationSec = durationSec
+            )
+            scheduledManager.saveAttachment(att)
+            _attachmentsMap.value = _attachmentsMap.value + (savedId to att)
+            loadMessages(numTid.toString(), targetAddr, currentContactName, currentPhotoUri)
+        }
+    }
 
     fun setSelectedSim(sim: Int) {
         _selectedSim.value = sim
@@ -312,7 +600,8 @@ class ChatDetailViewModel(application: Application) : AndroidViewModel(applicati
                         while (cursor.moveToNext()) {
                             val msgId = cursor.getLong(idIdx)
                             val body = cursor.getString(bodyIdx) ?: ""
-                            val date = cursor.getLong(dateIdx)
+                            val rawDate = cursor.getLong(dateIdx)
+                            val date = if (rawDate in 1L..99_999_999_999L) rawDate * 1000L else rawDate
                             val type = cursor.getInt(typeIdx)
                             
                             if (fetchedAddress == null) {
@@ -442,6 +731,28 @@ class ChatDetailViewModel(application: Application) : AndroidViewModel(applicati
                     }
                 }
 
+                if (numericThreadId != null && numericThreadId > 0L) {
+                    val mmsResult = com.ripple.chat.sms.MmsPduHelper.loadMmsForThread(context, numericThreadId)
+                    if (mmsResult.messages.isNotEmpty()) {
+                        result.addAll(mmsResult.messages)
+                        _attachmentsMap.value = scheduledManager.getAttachmentsMap() + mmsResult.attachments
+                    }
+                }
+
+                // Merge SIM/ICC SMS stored on SIM card for this conversation
+                try {
+                    val simTargetAddrs = (fetchedAddress?.split(Regex("[,;]+")).orEmpty() + listOfNotNull(cleanedFallback))
+                        .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                    val simMsgs = com.ripple.chat.data.SimSmsHelper.getSimMessagesForAddress(context, simTargetAddrs)
+                    if (simMsgs.isNotEmpty()) {
+                        val existingSigs = result.map { "${it.isSentByMe}_${it.body.trim()}" }.toSet()
+                        simMsgs.forEach { sm ->
+                            val sig = "${sm.isSentByMe}_${sm.body.trim()}"
+                            if (sig !in existingSigs) result.add(sm)
+                        }
+                    }
+                } catch (_: Exception) {}
+
                 result.sortedBy { it.date }
             }
             val currentPending = _messages.value.filter { it.isSentByMe && it.deliveryStatus == MessageDeliveryStatus.PENDING }
@@ -457,6 +768,7 @@ class ChatDetailViewModel(application: Application) : AndroidViewModel(applicati
                 _initialScrollTarget.value = unreadIndex ?: (sortedList.size - 1).coerceAtLeast(0)
             }
             _messages.value = sortedList
+            refreshThreadMeta(numericThreadId ?: 0L, cleanedFallback)
 
             // Mark as read in DB and preferences AFTER recording initial unread positions
             if (numericThreadId != null && numericThreadId > 0) {

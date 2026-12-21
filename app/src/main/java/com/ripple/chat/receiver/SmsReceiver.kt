@@ -44,22 +44,28 @@ open class SmsReceiver : BroadcastReceiver() {
             )
 
             val cleanSender = ingestResult?.address ?: com.ripple.chat.utils.MessageParser.cleanAddress(senderNumber) ?: senderNumber
+            val smsRepo = com.ripple.chat.data.SmsRepository(context)
+            val isSuppressed = smsRepo.isBlocked(cleanSender) ||
+                cleanSender in smsRepo.getSpamOverrideAddresses() ||
+                (ingestResult != null && ingestResult.threadId in smsRepo.getSpamOverrideThreadIds()) ||
+                com.ripple.chat.data.ContactMuteManager.isMuted(context, cleanSender)
+            if (isSuppressed) {
+                Log.d(TAG, "Silenced incoming SMS alert for blocked/spam/muted sender: $cleanSender")
+                return
+            }
+
             val sender = getContactName(context, cleanSender)
-            val category = ingestResult?.category ?: com.ripple.chat.data.SmsCategory.PERSONAL
             val otpResult = OtpParser.parseOtp(body, messageDate)
 
             val notificationId = (cleanSender.hashCode() and 0x7FFFFFFF)
-            val message = com.ripple.chat.island.IslandMessage(
+            com.ripple.chat.notification.MessageNotificationHelper.showIncomingNotification(
                 context = context,
                 address = cleanSender,
                 senderName = sender,
                 body = body,
-                date = messageDate,
-                category = category,
                 otpCode = otpResult?.code,
                 notificationId = notificationId
             )
-            com.ripple.chat.island.IslandNotifier.onMessageReceived(message)
         }
 
         fun getContactName(context: Context, phoneNumber: String): String {

@@ -1,6 +1,8 @@
 package com.ripple.chat
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -11,7 +13,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.lifecycleScope
@@ -41,8 +46,55 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 class MainActivity : ComponentActivity() {
+    private var launchIntentState by mutableStateOf<Intent?>(null)
+    private var launchNonce by mutableIntStateOf(0)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        launchIntentState = intent
+        launchNonce++
+    }
+
+    private fun extractDeepLinkParams(srcIntent: Intent?): DeepLinkTarget {
+        if (srcIntent == null) return DeepLinkTarget()
+        val openThreadId = srcIntent.getLongExtra("open_thread_id", -1L).takeIf { it > 0L }
+        val contactAddress = srcIntent.getStringExtra("contact_address")?.takeIf { it.isNotBlank() }
+        val openRoute = srcIntent.getStringExtra("open_route")?.takeIf { it.isNotBlank() }
+
+        var uriAddress: String? = null
+        var prefillBody: String? = srcIntent.getStringExtra("sms_body")
+            ?: srcIntent.getStringExtra(Intent.EXTRA_TEXT)
+
+        val data: Uri? = srcIntent.data
+        if (data != null && data.scheme in setOf("sms", "smsto", "mms", "mmsto")) {
+            val rawSpecific = data.schemeSpecificPart.orEmpty()
+            val qIdx = rawSpecific.indexOf('?')
+            val addrPart = if (qIdx >= 0) rawSpecific.substring(0, qIdx) else rawSpecific
+            uriAddress = addrPart.trim().takeIf { it.isNotBlank() }
+            if (prefillBody.isNullOrBlank()) {
+                prefillBody = try { data.getQueryParameter("body") } catch (_: Exception) { null }
+            }
+        }
+
+        return DeepLinkTarget(
+            threadId = openThreadId,
+            address = contactAddress ?: uriAddress,
+            body = prefillBody?.takeIf { it.isNotBlank() },
+            route = openRoute
+        )
+    }
+
+    private data class DeepLinkTarget(
+        val threadId: Long? = null,
+        val address: String? = null,
+        val body: String? = null,
+        val route: String? = null
+    )
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        launchIntentState = intent
         
         val sharedPrefs = getSharedPreferences("RippleChatPrefs", Context.MODE_PRIVATE)
         
@@ -83,7 +135,6 @@ class MainActivity : ComponentActivity() {
 
         val themeSettings = ThemeSettings(this)
         val bromeSettings = BromeSettings(this)
-        com.ripple.chat.island.IslandNotifier.init(applicationContext)
 
         lifecycleScope.launch {
             bromeSettings.appearanceFlow.collect { app ->
@@ -128,11 +179,27 @@ class MainActivity : ComponentActivity() {
             }
             val isRtl = localizedConfiguration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL
 
-            val dynamicColorEnabled = themeConfig?.useDynamicColor ?: true
-            val darkTheme = when (themeConfig?.themeMode) {
-                com.ripple.chat.data.ThemeMode.LIGHT -> false
-                com.ripple.chat.data.ThemeMode.DARK -> true
-                else -> androidx.compose.foundation.isSystemInDarkTheme()
+            val dynamicColorEnabled = themeConfig?.useDynamicColor ?: false
+            val systemDark = androidx.compose.foundation.isSystemInDarkTheme()
+            val currentThemeMode = themeConfig?.themeMode ?: com.ripple.chat.data.ThemeMode.SYSTEM
+            val darkTheme = when (currentThemeMode) {
+                com.ripple.chat.data.ThemeMode.LIGHT,
+                com.ripple.chat.data.ThemeMode.PURE_WHITE -> false
+                com.ripple.chat.data.ThemeMode.DARK,
+                com.ripple.chat.data.ThemeMode.AMOLED -> true
+                com.ripple.chat.data.ThemeMode.SYSTEM -> systemDark
+            }
+
+            androidx.compose.runtime.LaunchedEffect(darkTheme) {
+                val barStyle = if (darkTheme) {
+                    androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    androidx.activity.SystemBarStyle.light(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT
+                    )
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
 
             CompositionLocalProvider(
@@ -145,15 +212,12 @@ class MainActivity : ComponentActivity() {
                 BromeTheme(
                     dynamicColorEnabled = dynamicColorEnabled,
                     darkTheme = darkTheme,
+                    themeMode = currentThemeMode,
                     seedColor = themeConfig?.customSeedColor ?: ThemeSettings.DEFAULT_COLOR,
                     appearance = appearance
                 ) {
-                    BromeBackground(
-                        design = appearance.backgroundDesign,
-                        seed = appearance.backgroundSeed,
-                        washLevel = appearance.gradientWashLevel
-                    ) {
-                        Surface(modifier = Modifier.fillMaxSize(), color = Color.Transparent) {
+                    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        run {
                             if (previousCrash != null) {
                                 androidx.compose.material3.AlertDialog(
                                     onDismissRequest = {},
@@ -170,19 +234,17 @@ class MainActivity : ComponentActivity() {
                                     }
                                 )
                             } else {
-                                val openThreadId = intent.getLongExtra("open_thread_id", -1L)
-                                val openRoute = intent.getStringExtra("open_route")
+                                val deepLink = remember(launchIntentState, launchNonce) {
+                                    extractDeepLinkParams(launchIntentState ?: intent)
+                                }
                                 androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
                                     MainNavigation(
                                         startWithOnboarding = !hasCompletedOnboarding,
-                                        initialThreadId = if (openThreadId != -1L) openThreadId else null,
-                                        initialRoute = openRoute
-                                    )
-                                    com.ripple.chat.island.IslandInAppBannerHost(
-                                        onNavigateToThread = { threadId ->
-                                            intent.putExtra("open_thread_id", threadId)
-                                            recreate()
-                                        }
+                                        initialThreadId = deepLink.threadId,
+                                        initialAddress = deepLink.address,
+                                        initialBody = deepLink.body,
+                                        initialRoute = deepLink.route,
+                                        deepLinkNonce = launchNonce
                                     )
                                     com.ripple.chat.ui.components.BromeToastHost(
                                         modifier = androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.BottomCenter)

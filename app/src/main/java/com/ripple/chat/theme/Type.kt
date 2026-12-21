@@ -3,36 +3,82 @@ package com.ripple.chat.theme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.ripple.chat.R
 import com.ripple.chat.data.TypefaceStyle
+
+@OptIn(ExperimentalTextApi::class)
+private fun variableFontFamily(resId: Int, weights: List<FontWeight>): FontFamily {
+    return try {
+        FontFamily(
+            weights.map { w ->
+                Font(
+                    resId = resId,
+                    weight = w,
+                    style = FontStyle.Normal,
+                    variationSettings = FontVariation.Settings(
+                        FontVariation.weight(w.weight)
+                    )
+                )
+            }
+        )
+    } catch (_: Throwable) {
+        FontFamily.SansSerif
+    }
+}
 
 private fun createTypefaceFont(name: String, style: Int, fallback: FontFamily): FontFamily {
     return try {
         FontFamily(android.graphics.Typeface.create(name, style))
-    } catch (e: Throwable) {
+    } catch (_: Throwable) {
         fallback
     }
 }
 
-// 1. TIDE (Default - expressive casual title + modern sans body)
-val TideTitleFontFamily: FontFamily by lazy {
-    createTypefaceFont("casual", android.graphics.Typeface.BOLD, FontFamily.SansSerif)
+val BundledBricolageFontFamily: FontFamily by lazy {
+    variableFontFamily(
+        R.font.bricolage_variable,
+        listOf(FontWeight.SemiBold, FontWeight.Bold, FontWeight.ExtraBold)
+    )
 }
-val TideBodyFontFamily: FontFamily = FontFamily.SansSerif
+
+val BundledFigtreeFontFamily: FontFamily by lazy {
+    variableFontFamily(
+        R.font.figtree_variable,
+        listOf(
+            FontWeight.Normal,
+            FontWeight.Medium,
+            FontWeight.SemiBold,
+            FontWeight.Bold,
+            FontWeight.ExtraBold
+        )
+    )
+}
+
+val JetBrainsMonoFontFamily: FontFamily by lazy {
+    variableFontFamily(
+        R.font.jetbrains_mono_variable,
+        listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.Bold, FontWeight.ExtraBold)
+    )
+}
+
+// 1. TIDE (Expressive Bricolage Grotesque display + Figtree body)
+val TideTitleFontFamily: FontFamily get() = BundledBricolageFontFamily
+val TideBodyFontFamily: FontFamily get() = BundledFigtreeFontFamily
 
 val DefaultBricolageFontFamily: FontFamily get() = TideTitleFontFamily
 val DefaultFigtreeFontFamily: FontFamily get() = TideBodyFontFamily
 
-// 2. ROUNDED (Friendly, soft rounded sans-serif)
-val RoundedTitleFontFamily: FontFamily by lazy {
-    createTypefaceFont("sans-serif-rounded", android.graphics.Typeface.BOLD, FontFamily.SansSerif)
-}
-val RoundedBodyFontFamily: FontFamily by lazy {
-    createTypefaceFont("sans-serif-rounded", android.graphics.Typeface.NORMAL, FontFamily.SansSerif)
-}
+// 2. ROUNDED (Figtree across display & body)
+val RoundedTitleFontFamily: FontFamily get() = BundledBricolageFontFamily
+val RoundedBodyFontFamily: FontFamily get() = BundledFigtreeFontFamily
 
 // 3. CLASSIC (Clean, geometric neutral sans-serif)
 val ClassicTitleFontFamily = FontFamily.SansSerif
@@ -42,9 +88,9 @@ val ClassicBodyFontFamily = FontFamily.SansSerif
 val SerifTitleFontFamily = FontFamily.Serif
 val SerifBodyFontFamily = FontFamily.Serif
 
-// 5. MONO (Fixed-width terminal code font)
-val MonoTitleFontFamily = FontFamily.Monospace
-val MonoBodyFontFamily = FontFamily.Monospace
+// 5. MONO (Bundled JetBrains Mono)
+val MonoTitleFontFamily: FontFamily get() = JetBrainsMonoFontFamily
+val MonoBodyFontFamily: FontFamily get() = JetBrainsMonoFontFamily
 
 // 6. SYSTEM (Device default)
 val SystemTitleFontFamily = FontFamily.Default

@@ -121,12 +121,17 @@ fun BromeToastHost(modifier: Modifier = Modifier) {
     var visibleToast by remember { mutableStateOf<BromeToast.ToastInfo?>(null) }
     val appearance = com.ripple.chat.theme.LocalBromeAppearance.current
 
-    val maxBottomHeight = maxOf(
-        appearance.navPillHeightDp,
-        appearance.fabSizeDp,
-        68
-    )
-    val toastBottomClearance = (maxBottomHeight + 48).coerceAtLeast(120).dp
+    val navBarEffective = when (appearance.navPillHeight) {
+        com.ripple.chat.data.NavPillHeight.COMPACT -> 60
+        com.ripple.chat.data.NavPillHeight.LARGE -> 80
+        else -> 72
+    }
+    val fabEffective = when (appearance.fabSize) {
+        com.ripple.chat.data.FabSize.SMALL -> 60
+        com.ripple.chat.data.FabSize.LARGE -> 80
+        else -> 72
+    }
+    val toastBottomClearance = (maxOf(navBarEffective, fabEffective) + 52).dp
 
     LaunchedEffect(toastInfo) {
         if (toastInfo != null) {
@@ -203,10 +208,10 @@ fun BromeToastHost(modifier: Modifier = Modifier) {
                     iconTint = MaterialTheme.colorScheme.onError
                 )
                 BromeToast.ToastType.INFO -> ToastDynamicTheme(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    iconBadgeColor = MaterialTheme.colorScheme.secondary,
-                    iconTint = MaterialTheme.colorScheme.onSecondary
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    iconBadgeColor = MaterialTheme.colorScheme.primary,
+                    iconTint = MaterialTheme.colorScheme.onPrimary
                 )
             }
 

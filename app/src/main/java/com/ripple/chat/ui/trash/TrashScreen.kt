@@ -1,5 +1,8 @@
 package com.ripple.chat.ui.trash
 
+import com.ripple.chat.ui.components.BromeHeaderContainer
+import com.ripple.chat.ui.components.BromeBodyContainer
+import com.ripple.chat.ui.components.BromeHeaderIconButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,6 +36,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ripple.chat.R
 import com.ripple.chat.data.ChatThread
@@ -71,88 +75,60 @@ fun TrashScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-    ) {
+    val trashAppearance = LocalBromeAppearance.current
+    Box(modifier = Modifier.fillMaxSize()) {
+        BromeBackground(
+            design = trashAppearance.backgroundDesign,
+            seed = trashAppearance.backgroundSeed,
+            washLevel = trashAppearance.gradientWashLevel
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp)
         ) {
             Spacer(modifier = Modifier.height(10.dp))
 
             // ── TOP HEADER ──
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = onBack,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.size(52.dp).pressScale()
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.back),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(16.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.trash_title),
-                        fontFamily = BricolageFontFamily,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 32.sp,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = stringResource(R.string.trash_subtitle),
-                        fontFamily = FigtreeFontFamily,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                if (deletedThreads.isNotEmpty()) {
-                    Surface(
-                        onClick = { showEmptyBinConfirmation = true },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier.height(36.dp).pressScale()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+            com.ripple.chat.ui.components.ExpressiveScreenHeader(
+                eyebrow = "RECYCLE BIN",
+                title = stringResource(R.string.trash_title),
+                subtitle = stringResource(R.string.trash_subtitle),
+                onBack = onBack,
+                actions = {
+                    if (deletedThreads.isNotEmpty()) {
+                        Surface(
+                            onClick = { showEmptyBinConfirmation = true },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.height(40.dp).pressScale()
                         ) {
-                            Icon(
-                                Icons.Rounded.DeleteSweep,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Empty",
-                                fontFamily = FigtreeFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteSweep,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "Empty",
+                                    fontFamily = FigtreeFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
                         }
                     }
                 }
-            }
+            )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             // ── CONTENT ──
             if (deletedThreads.isEmpty()) {
@@ -168,9 +144,9 @@ fun TrashScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(80.dp)
+                                .size(84.dp)
                                 .clip(Cookie8Shape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                .background(MaterialTheme.colorScheme.surfaceContainer),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -184,7 +160,7 @@ fun TrashScreen(
                         Text(
                             text = stringResource(R.string.trash_empty),
                             fontFamily = BricolageFontFamily,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.ExtraBold,
                             fontSize = 20.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -192,25 +168,29 @@ fun TrashScreen(
                         Text(
                             text = "Deleted messages stay here for 30 days before being permanently removed.",
                             fontFamily = FigtreeFontFamily,
-                            fontSize = 13.sp,
+                            fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
                     }
                 }
             } else {
-                val navPillHeightDp = LocalBromeAppearance.current.navPillHeightDp
+                val trashListState = androidx.compose.foundation.lazy.rememberLazyListState()
+                val scrollAnim = LocalBromeAppearance.current.listScrollAnimation
                 LazyColumn(
+                    state = trashListState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    contentPadding = PaddingValues(bottom = (navPillHeightDp + 48).dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(bottom = 120.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     itemsIndexed(deletedThreads, key = { _, thread -> thread.threadId }) { index, thread ->
                         TideTrashRowCard(
                             thread = thread,
                             index = index,
+                            itemShape = expressiveGroupedShape(index, deletedThreads.size, outerRadius = 28.dp, innerRadius = 8.dp),
+                            modifier = Modifier.expressiveListScrollTransform(trashListState, thread.threadId, scrollAnim),
                             onRestore = {
                                 val targetId = thread.threadId
                                 viewModel.restoreThread(targetId)
@@ -328,7 +308,9 @@ fun TrashScreen(
             exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 100.dp)
+                .zIndex(95f)
+                .navigationBarsPadding()
+                .padding(bottom = 132.dp)
                 .semantics { this.liveRegion = LiveRegionMode.Polite }
         ) {
             snackbarMessage?.let { msg ->
@@ -349,11 +331,12 @@ fun TrashScreen(
 fun TideTrashRowCard(
     thread: ChatThread,
     index: Int,
+    itemShape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(26.dp),
     onRestore: () -> Unit,
     onPermanentDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val dark = isSystemInDarkTheme()
+    val dark = LocalIsDarkTheme.current
     val displayName = thread.contactName ?: thread.address
     val themeConfig = LocalThemeConfig.current
     val customCatColor = themeConfig?.categoryColors?.get(when (thread.category) {
@@ -361,10 +344,9 @@ fun TideTrashRowCard(
         else -> thread.category.name
     })
     val catQuad = BromeCategoryColors.getColors(thread.category, dark, customCatColor)
-    val cardShape = rememberTideCornerShape(index = index)
 
     Surface(
-        shape = cardShape,
+        shape = itemShape,
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = modifier.fillMaxWidth()
     ) {
@@ -482,7 +464,7 @@ fun TideTrashRowCard(
                     onClick = onPermanentDelete,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier.height(34.dp).pressScale()
+                    modifier = Modifier.height(44.dp).pressScale()
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp),
@@ -492,14 +474,14 @@ fun TideTrashRowCard(
                             Icons.Rounded.DeleteForever,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = stringResource(R.string.delete),
                             fontFamily = FigtreeFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
+                            fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.error
                         )
                     }
@@ -512,7 +494,7 @@ fun TideTrashRowCard(
                     onClick = onRestore,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.height(34.dp).pressScale()
+                    modifier = Modifier.height(44.dp).pressScale()
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp),
@@ -522,14 +504,14 @@ fun TideTrashRowCard(
                             Icons.Rounded.Restore,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = stringResource(R.string.restore),
                             fontFamily = FigtreeFontFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
+                            fontSize = 14.sp,
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                     }

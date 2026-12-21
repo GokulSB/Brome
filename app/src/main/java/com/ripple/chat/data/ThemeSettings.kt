@@ -11,7 +11,13 @@ import org.json.JSONObject
 val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "theme_settings")
 
 enum class ThemeMode {
-    SYSTEM, LIGHT, DARK
+    SYSTEM, LIGHT, PURE_WHITE, DARK, AMOLED
+}
+
+fun ThemeMode?.isDarkMode(systemDark: Boolean): Boolean = when (this) {
+    ThemeMode.LIGHT, ThemeMode.PURE_WHITE -> false
+    ThemeMode.DARK, ThemeMode.AMOLED -> true
+    ThemeMode.SYSTEM, null -> systemDark
 }
 
 data class CustomCategory(
@@ -51,8 +57,8 @@ class ThemeSettings(private val context: Context) {
         val CUSTOM_CATEGORIES = stringPreferencesKey("custom_categories")
         
         // Default brand color: Blue
-        const val DEFAULT_COLOR = 0xFF2196F3.toInt()
-        const val DEFAULT_CORNER_RADIUS = 24f
+        const val DEFAULT_COLOR = 0xFFE85D3F.toInt()
+        const val DEFAULT_CORNER_RADIUS = 26f
         val DEFAULT_CATEGORIES = setOf("UNREAD", "PERSONAL", "FINANCE", "PROMOTIONS", "OTP", "TICKETS", "REMINDERS", "SUBSCRIPTIONS", "SHOPPING", "IMPORTANT", "SPAM")
         val DEFAULT_CATEGORY_ORDER = listOf("UNREAD", "PERSONAL", "OTP", "FINANCE", "PROMOTIONS", "SHOPPING", "TICKETS", "REMINDERS", "SUBSCRIPTIONS", "IMPORTANT", "SPAM")
 
@@ -75,8 +81,9 @@ class ThemeSettings(private val context: Context) {
 
     val themeConfigFlow: Flow<ThemeConfig> = context.dataStore.data
         .map { preferences ->
-            val useDynamic = preferences[USE_DYNAMIC_COLOR] ?: true
-            val seedColor = preferences[CUSTOM_SEED_COLOR] ?: DEFAULT_COLOR
+            val isThemeMigratedV2 = preferences[booleanPreferencesKey("m3_theme_v2_migrated")] ?: false
+            val useDynamic = if (!isThemeMigratedV2) false else (preferences[USE_DYNAMIC_COLOR] ?: false)
+            val seedColor = if (!isThemeMigratedV2) DEFAULT_COLOR else (preferences[CUSTOM_SEED_COLOR] ?: DEFAULT_COLOR)
             val modeStr = preferences[THEME_MODE] ?: ThemeMode.SYSTEM.name
             val mode = try { ThemeMode.valueOf(modeStr) } catch (e: Exception) { ThemeMode.SYSTEM }
             val radius = preferences[CORNER_RADIUS] ?: DEFAULT_CORNER_RADIUS
@@ -188,12 +195,14 @@ class ThemeSettings(private val context: Context) {
 
     suspend fun setUseDynamicColor(useDynamic: Boolean) {
         context.dataStore.edit { preferences ->
+            preferences[booleanPreferencesKey("m3_theme_v2_migrated")] = true
             preferences[USE_DYNAMIC_COLOR] = useDynamic
         }
     }
 
     suspend fun setCustomSeedColor(color: Int) {
         context.dataStore.edit { preferences ->
+            preferences[booleanPreferencesKey("m3_theme_v2_migrated")] = true
             preferences[CUSTOM_SEED_COLOR] = color
         }
     }
@@ -374,5 +383,40 @@ class ThemeSettings(private val context: Context) {
             }
         }
         CategoryKeywordManager.deleteCustomCategory(context, categoryId)
+    }
+
+    suspend fun setCategoryEnabled(categoryId: String, enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            val currentEnabled = preferences[ENABLED_CATEGORIES] ?: DEFAULT_CATEGORIES
+            preferences[ENABLED_CATEGORIES] = if (enabled) currentEnabled + categoryId else currentEnabled - categoryId
+        }
+    }
+
+    suspend fun deleteCategoryChip(categoryId: String, isCustom: Boolean) {
+        if (isCustom) {
+            removeCustomCategory(categoryId)
+        } else {
+            context.dataStore.edit { preferences ->
+                val currentEnabled = preferences[ENABLED_CATEGORIES] ?: DEFAULT_CATEGORIES
+                preferences[ENABLED_CATEGORIES] = currentEnabled - categoryId
+                preferences[booleanPreferencesKey("migrated_personal_category")] = true
+            }
+        }
+    }
+
+    suspend fun resetDefaultCategories() {
+        context.dataStore.edit { preferences ->
+            preferences[ENABLED_CATEGORIES] = DEFAULT_CATEGORIES
+            val customStr = preferences[CUSTOM_CATEGORIES] ?: "[]"
+            val customIds = try {
+                val arr = org.json.JSONArray(customStr)
+                List(arr.length()) { arr.getJSONObject(it).getString("id") }
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val arr = org.json.JSONArray()
+            (DEFAULT_CATEGORY_ORDER + customIds).distinct().forEach { arr.put(it) }
+            preferences[CATEGORY_ORDER] = arr.toString()
+        }
     }
 }

@@ -166,4 +166,16 @@ class CategoryClassifierTest {
         val category = CategoryClassifier.classify("919988776655", body, isExplicitlyNotSpam = true)
         assertEquals(SmsCategory.FINANCE, category)
     }
+
+    @Test
+    fun testUserAddedKeywordMovesMessageToTargetCategory() {
+        val customMap = com.ripple.chat.data.CategoryKeywordManager.DEFAULT_KEYWORDS.toMutableMap()
+        customMap["PERSONAL"] = listOf("familydinner")
+        val catPersonal = CategoryClassifier.classify("UNKNOWN-SENDER", "See you at familydinner tonight", customKeywords = customMap)
+        assertEquals(SmsCategory.PERSONAL, catPersonal)
+
+        customMap["SHOPPING"] = (customMap["SHOPPING"].orEmpty() + "ikeapickup")
+        val catShopping = CategoryClassifier.classify("INFO-STORE", "Your ikeapickup slot is confirmed", customKeywords = customMap)
+        assertEquals(SmsCategory.SHOPPING, catShopping)
+    }
 }

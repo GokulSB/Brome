@@ -281,6 +281,7 @@ object CategoryClassifier {
         val defaultMap = com.ripple.chat.data.CategoryKeywordManager.DEFAULT_KEYWORDS
 
         val categoryOrder = listOf(
+            "PERSONAL" to SmsCategory.PERSONAL,
             "OTP" to SmsCategory.OTP,
             "TICKETS" to SmsCategory.TICKETS,
             "FINANCE" to SmsCategory.FINANCE,

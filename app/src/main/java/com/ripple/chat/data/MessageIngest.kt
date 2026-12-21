@@ -80,6 +80,9 @@ object MessageIngest {
             cleanAddress
         }
 
+        val smsRepo = SmsRepository(context)
+        val isBlockedSender = !isFromMe && (smsRepo.isBlocked(cleanAddress) || cleanAddress in smsRepo.getSpamOverrideAddresses())
+
         val values = ContentValues().apply {
             put(Telephony.Sms.ADDRESS, destinationAddress)
             put(Telephony.Sms.BODY, body)
@@ -94,8 +97,8 @@ object MessageIngest {
                 }
             } else {
                 put(Telephony.Sms.DATE_SENT, messageDate)
-                put(Telephony.Sms.READ, 0)
-                put(Telephony.Sms.SEEN, 0)
+                put(Telephony.Sms.READ, if (isBlockedSender) 1 else 0)
+                put(Telephony.Sms.SEEN, if (isBlockedSender) 1 else 0)
                 put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_INBOX)
             }
             if (threadId > 0) {
@@ -149,6 +152,8 @@ object MessageIngest {
 
         val category = if (isFromMe) {
             SmsCategory.PERSONAL
+        } else if (isBlockedSender || threadId in smsRepo.getSpamOverrideThreadIds()) {
+            SmsCategory.SPAM
         } else if (hasResolvedContact) {
             SmsCategory.PERSONAL
         } else {

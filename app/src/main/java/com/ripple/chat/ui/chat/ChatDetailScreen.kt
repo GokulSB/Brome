@@ -1,17 +1,33 @@
 package com.ripple.chat.ui.chat
 
 import android.Manifest
+import android.app.AlarmManager
+import android.app.DatePickerDialog
+import android.app.TimePickerDialog
 import android.app.role.RoleManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.provider.Telephony
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalClipboardManager
 import com.ripple.chat.data.MessageDeliveryStatus
+import com.ripple.chat.data.ScheduledMessage
 import com.ripple.chat.sms.AddressNormalizer
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -32,6 +48,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ForwardToInbox
+import androidx.compose.material.icons.automirrored.rounded.ScheduleSend
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -64,7 +82,9 @@ fun ChatDetailScreen(
     category: String? = null,
     contactName: String? = null,
     photoUri: String? = null,
+    initialBody: String? = null,
     onBack: () -> Unit,
+    onNavigateToProfile: (String) -> Unit = {},
     viewModel: ChatDetailViewModel = viewModel()
 ) {
     val context = LocalContext.current
@@ -150,6 +170,166 @@ fun ChatDetailScreen(
     val contactInfo by viewModel.contactInfo.collectAsState()
     val participants by viewModel.participants.collectAsState()
     val selectedSim by viewModel.selectedSim.collectAsState()
+    val isThreadStarred by viewModel.isStarred.collectAsState()
+    val isThreadArchived by viewModel.isArchived.collectAsState()
+    val isThreadBlocked by viewModel.isBlocked.collectAsState()
+    val scheduledMessages by viewModel.scheduledMessages.collectAsState()
+    val attachmentsMap by viewModel.attachmentsMap.collectAsState()
+
+    LaunchedEffect(chatId, initialBody) {
+        val savedDraft = viewModel.loadInitialDraft(chatId, address)
+        if (!initialBody.isNullOrBlank() && inputText.isEmpty()) {
+            inputText = initialBody
+        } else if (savedDraft.isNotEmpty() && inputText.isEmpty()) {
+            inputText = savedDraft
+        }
+    }
+
+    LaunchedEffect(inputText, chatId) {
+        delay(250L)
+        viewModel.saveDraft(chatId, address, inputText)
+    }
+
+    val coroutineScope = rememberCoroutineScope()
+    var isSearchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var currentSearchHitIndex by remember { mutableIntStateOf(0) }
+    var showDeleteThreadDialog by remember { mutableStateOf(false) }
+    var contextMenuMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var messageToForward by remember { mutableStateOf<ChatMessage?>(null) }
+    var selectedMessageIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showAttachSheet by remember { mutableStateOf(false) }
+    var showScheduleDialog by remember { mutableStateOf(false) }
+
+    // Voice note recorder state
+    var isRecordingAudio by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
+    var recordingFile by remember { mutableStateOf<File?>(null) }
+    val mediaRecorderState = remember { mutableStateOf<MediaRecorder?>(null) }
+
+    LaunchedEffect(isRecordingAudio) {
+        if (isRecordingAudio) {
+            recordingSeconds = 0
+            while (isRecordingAudio) {
+                delay(1000L)
+                recordingSeconds++
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            try {
+                mediaRecorderState.value?.apply {
+                    stop()
+                    release()
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
+    val startVoiceRecording = {
+        try {
+            val dir = File(context.filesDir, "voice_notes").apply { mkdirs() }
+            val outFile = File(dir, "voice_${System.currentTimeMillis()}.m4a")
+            val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            recorder.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioSamplingRate(44100)
+                setOutputFile(outFile.absolutePath)
+                prepare()
+                start()
+            }
+            mediaRecorderState.value = recorder
+            recordingFile = outFile
+            isRecordingAudio = true
+        } catch (_: Exception) {
+            BromeToast.show(context, "Unable to start microphone")
+            isRecordingAudio = false
+        }
+    }
+
+    val stopVoiceRecording: (Boolean) -> Unit = { sendAfterStop ->
+        val file = recordingFile
+        val secs = recordingSeconds.coerceAtLeast(1)
+        try {
+            mediaRecorderState.value?.apply {
+                stop()
+                release()
+            }
+        } catch (_: Exception) {}
+        mediaRecorderState.value = null
+        isRecordingAudio = false
+        recordingFile = null
+        if (sendAfterStop && file != null && file.exists()) {
+            requestRoleOrSend {
+                viewModel.sendRichAttachment(
+                    uri = Uri.fromFile(file),
+                    mimeType = "audio/mp4",
+                    displayName = file.name,
+                    caption = "",
+                    durationSec = secs,
+                    threadId = chatId,
+                    fallbackAddress = address
+                )
+            }
+        } else {
+            file?.delete()
+        }
+    }
+
+    val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startVoiceRecording() else BromeToast.show(context, "Microphone permission required for voice notes")
+    }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            requestRoleOrSend {
+                viewModel.sendRichAttachment(
+                    uri = uri,
+                    mimeType = context.contentResolver.getType(uri) ?: "image/jpeg",
+                    displayName = uri.lastPathSegment ?: "Photo",
+                    caption = inputText.trim(),
+                    durationSec = 0,
+                    threadId = chatId,
+                    fallbackAddress = address
+                )
+                inputText = ""
+            }
+        }
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            requestRoleOrSend {
+                viewModel.sendRichAttachment(
+                    uri = uri,
+                    mimeType = context.contentResolver.getType(uri) ?: "application/octet-stream",
+                    displayName = uri.lastPathSegment ?: "Document",
+                    caption = inputText.trim(),
+                    durationSec = 0,
+                    threadId = chatId,
+                    fallbackAddress = address
+                )
+                inputText = ""
+            }
+        }
+    }
+
+    BackHandler(enabled = selectedMessageIds.isNotEmpty() || isSearchOpen || showEmojiPicker) {
+        when {
+            selectedMessageIds.isNotEmpty() -> selectedMessageIds = emptySet()
+            isSearchOpen -> { isSearchOpen = false; searchQuery = "" }
+            else -> showEmojiPicker = false
+        }
+    }
 
     val initialScrollTarget by viewModel.initialScrollTarget.collectAsState()
     val firstUnreadIndex by viewModel.firstUnreadIndex.collectAsState()
@@ -221,62 +401,122 @@ fun ChatDetailScreen(
         Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
             Column(modifier = Modifier.fillMaxSize()) {
 
-                // ── HEADER ──
+                // ── HEADER (M3 Expressive Squircle Actions + Contact Pill) ──
+                var showMoreMenu by remember { mutableStateOf(false) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Back Button (follows corner settings)
-                    Surface(
+                    BromeHeaderIconButton(
                         onClick = onBack,
-                        shape = RoundedCornerShape(appearance.cornerRadius.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Back",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(20.dp)
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back"
+                    )
+
+                    Spacer(modifier = Modifier.width(10.dp))
+
+                    val targetProfileAddr = contactInfo?.number?.takeIf { it.isNotBlank() } ?: address
+                    if (selectedMessageIds.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${selectedMessageIds.size} selected",
+                                fontFamily = BricolageFontFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 18.sp,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BromeHeaderIconButton(
+                                    onClick = {
+                                        val joined = messages.filter { it.id in selectedMessageIds }.joinToString("\n") { it.body }
+                                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cb.setPrimaryClip(ClipData.newPlainText("Messages", joined))
+                                        BromeToast.show(context, "Copied ${selectedMessageIds.size} message(s)")
+                                        selectedMessageIds = emptySet()
+                                    },
+                                    icon = Icons.Rounded.ContentCopy,
+                                    contentDescription = "Copy Selected"
+                                )
+                                BromeHeaderIconButton(
+                                    onClick = {
+                                        viewModel.deleteMessages(selectedMessageIds)
+                                        selectedMessageIds = emptySet()
+                                        BromeToast.show(context, "Messages deleted")
+                                    },
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete Selected"
+                                )
+                            }
                         }
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    // Pill style container for contact name and phone number (follows corner settings)
-                    Surface(
-                        shape = RoundedCornerShape(appearance.cornerRadius.dp),
+                    } else Surface(
+                        onClick = {
+                            if (!targetProfileAddr.isNullOrBlank()) {
+                                onNavigateToProfile(targetProfileAddr)
+                            }
+                        },
+                        shape = RoundedCornerShape(24.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier.weight(1f)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            VariantBShapedAvatar(
-                                name = displayName,
-                                photoUri = contactInfo?.photoUri ?: photoUri,
-                                size = 40.dp
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(ExpressiveDiagonalLeafShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val resolvedPhoto = contactInfo?.photoUri ?: photoUri
+                                if (!resolvedPhoto.isNullOrBlank()) {
+                                    coil.compose.AsyncImage(
+                                        model = resolvedPhoto,
+                                        contentDescription = displayName,
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                    )
+                                } else {
+                                    Text(
+                                        text = displayName.trim().firstOrNull()?.uppercase() ?: "?",
+                                        fontFamily = BricolageFontFamily,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 17.sp,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
 
                             Spacer(modifier = Modifier.width(10.dp))
 
                             Column(modifier = Modifier.weight(1f)) {
+                                val resolvedHeaderTitle = if (participants.size > 1) {
+                                    participants.joinToString(", ") { it.name }
+                                } else displayName
                                 Text(
-                                    text = displayName,
+                                    text = resolvedHeaderTitle,
+                                    fontFamily = BricolageFontFamily,
                                     fontSize = 16.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.ExtraBold,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val displayPhone = contactInfo?.number?.takeIf { it.isNotBlank() } ?: address ?: subtitleText
+                                val displayPhone = if (participants.size > 1) {
+                                    "Group · ${participants.size} recipients"
+                                } else {
+                                    contactInfo?.number?.takeIf { it.isNotBlank() } ?: address ?: subtitleText
+                                }
                                 Text(
                                     text = displayPhone,
+                                    fontFamily = FigtreeFontFamily,
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -286,34 +526,199 @@ fun ChatDetailScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
 
-                    // More Options Button (follows corner settings)
-                    Surface(
-                        onClick = { /* More options */ },
-                        shape = RoundedCornerShape(appearance.cornerRadius.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.Rounded.MoreVert,
-                                contentDescription = "More",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(20.dp)
+                    Box {
+                        BromeHeaderIconButton(
+                            onClick = { showMoreMenu = true },
+                            icon = Icons.Rounded.MoreVert,
+                            contentDescription = "More"
+                        )
+                        DropdownMenu(
+                            expanded = showMoreMenu,
+                            onDismissRequest = { showMoreMenu = false },
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(20.dp)
+                        ) {
+                            val targetAddr = contactInfo?.number?.takeIf { it.isNotBlank() } ?: address
+                            if (!targetAddr.isNullOrBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text("View profile", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold) },
+                                    leadingIcon = { Icon(Icons.Rounded.Person, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        onNavigateToProfile(targetAddr)
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Search in chat", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold) },
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    isSearchOpen = !isSearchOpen
+                                    if (!isSearchOpen) searchQuery = ""
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (isThreadStarred) "Unpin conversation" else "Pin conversation", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold) },
+                                leadingIcon = { Icon(if (isThreadStarred) Icons.Rounded.PushPin else Icons.Rounded.StarOutline, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    viewModel.toggleStar()
+                                    BromeToast.show(context, if (!isThreadStarred) "Conversation pinned" else "Unpinned")
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (isThreadArchived) "Unarchive" else "Archive", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold) },
+                                leadingIcon = { Icon(Icons.Rounded.Archive, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    viewModel.toggleArchive()
+                                    BromeToast.show(context, if (!isThreadArchived) "Moved to Archive" else "Restored from Archive")
+                                }
+                            )
+                            val muteTargetAddr = targetAddr ?: participants.joinToString(",") { it.number }
+                            if (muteTargetAddr.isNotBlank()) {
+                                val mutedKeysState by com.ripple.chat.data.ContactMuteManager.mutedKeys.collectAsState()
+                                val isMutedNow = remember(mutedKeysState, muteTargetAddr) {
+                                    com.ripple.chat.data.ContactMuteManager.isMuted(context, muteTargetAddr)
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(if (isMutedNow) "Unmute notifications" else "Mute notifications", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold) },
+                                    leadingIcon = { Icon(if (isMutedNow) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        val nextMuted = com.ripple.chat.data.ContactMuteManager.toggleMuted(context, muteTargetAddr)
+                                        BromeToast.show(context, if (nextMuted) "Notifications muted" else "Notifications unmuted")
+                                    }
+                                )
+                            }
+                            if (!targetAddr.isNullOrBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text("Copy address", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold) },
+                                    leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cb.setPrimaryClip(ClipData.newPlainText("Address", targetAddr))
+                                        BromeToast.show(context, "Copied $targetAddr")
+                                    }
+                                )
+                                if (isSendable) {
+                                    DropdownMenuItem(
+                                        text = { Text("Call contact", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold) },
+                                        leadingIcon = { Icon(Icons.Rounded.Phone, contentDescription = null) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            try {
+                                                val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$targetAddr"))
+                                                context.startActivity(dialIntent)
+                                            } catch (_: Exception) {}
+                                        }
+                                    )
+                                }
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Mark as Spam", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold) },
+                                leadingIcon = { Icon(Icons.Rounded.Report, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    viewModel.markCurrentThreadAsSpam()
+                                    BromeToast.show(context, "Moved to Spam")
+                                    onBack()
+                                }
+                            )
+                            if (!targetAddr.isNullOrBlank()) {
+                                DropdownMenuItem(
+                                    text = { Text(if (isThreadBlocked) "Unblock sender" else "Block sender", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold) },
+                                    leadingIcon = { Icon(Icons.Rounded.Block, contentDescription = null) },
+                                    onClick = {
+                                        showMoreMenu = false
+                                        viewModel.toggleBlockAddress()
+                                        BromeToast.show(context, if (!isThreadBlocked) "Sender blocked" else "Sender unblocked")
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Delete conversation", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    showDeleteThreadDialog = true
+                                }
                             )
                         }
                     }
                 }
 
-                // ── MESSAGES BODY (Dynamic Theme Card Container) ──
-                Surface(
+                // ── IN-CHAT SEARCH BAR ──
+                val searchMatchIndices = remember(messages, searchQuery) {
+                    if (searchQuery.isBlank()) emptyList()
+                    else messages.mapIndexedNotNull { idx, m -> if (m.body.contains(searchQuery, ignoreCase = true)) idx else null }
+                }
+                AnimatedVisibility(visible = isSearchOpen) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .height(44.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (searchQuery.isEmpty()) Text("Search in conversation...", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = {
+                                        searchQuery = it
+                                        currentSearchHitIndex = 0
+                                    },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface)
+                                )
+                            }
+                            if (searchMatchIndices.isNotEmpty()) {
+                                Text(
+                                    text = "${(currentSearchHitIndex % searchMatchIndices.size) + 1}/${searchMatchIndices.size}",
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                IconButton(
+                                    onClick = {
+                                        currentSearchHitIndex = (currentSearchHitIndex - 1 + searchMatchIndices.size) % searchMatchIndices.size
+                                        coroutineScope.launch { listState.animateScrollToItem(searchMatchIndices[currentSearchHitIndex]) }
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) { Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Prev", modifier = Modifier.size(18.dp)) }
+                                IconButton(
+                                    onClick = {
+                                        currentSearchHitIndex = (currentSearchHitIndex + 1) % searchMatchIndices.size
+                                        coroutineScope.launch { listState.animateScrollToItem(searchMatchIndices[currentSearchHitIndex]) }
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Next", modifier = Modifier.size(18.dp)) }
+                            }
+                            IconButton(
+                                onClick = { isSearchOpen = false; searchQuery = "" },
+                                modifier = Modifier.size(28.dp)
+                            ) { Icon(Icons.Rounded.Close, contentDescription = "Close", modifier = Modifier.size(18.dp)) }
+                        }
+                    }
+                }
+
+                // ── MESSAGES BODY (Clean M3 Expressive Canvas) ──
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    shape = RoundedCornerShape(appearance.cornerRadius.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.85f)
                 ) {
                     LazyColumn(
                         modifier = Modifier
@@ -329,29 +734,39 @@ fun ChatDetailScreen(
                                 keyboardController?.hide()
                             },
                         state = listState,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
                     ) {
                         itemsIndexed(messages, key = { _, it -> it.id }) { index, message ->
-                            val showDateHeader = index == 0 || !isSameCalendarDay(messages[index - 1].date, message.date)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .expressiveListScrollTransform(
+                                        listState = listState,
+                                        itemKey = message.id,
+                                        style = appearance.listScrollAnimation
+                                    )
+                                    .then(expressiveItemMotion(appearance.listScrollAnimation))
+                            ) {
+                                val showDateHeader = index == 0 || !isSameCalendarDay(messages[index - 1].date, message.date)
                             if (showDateHeader) {
                                 Box(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    // Small Pill Date Label
                                     Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
                                         modifier = Modifier.height(28.dp)
                                     ) {
                                         Box(
-                                            modifier = Modifier.padding(horizontal = 12.dp),
+                                            modifier = Modifier.padding(horizontal = 14.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
                                                 text = formatMessageDateHeader(message.date),
+                                                fontFamily = FigtreeFontFamily,
                                                 fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
+                                                fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
@@ -380,37 +795,60 @@ fun ChatDetailScreen(
                                 } else null,
                                 isPrevSameSender = isPrevSame,
                                 isNextSameSender = isNextSame,
+                                isSelected = message.id in selectedMessageIds,
+                                attachment = attachmentsMap[message.id],
+                                onClick = {
+                                    if (selectedMessageIds.isNotEmpty()) {
+                                        selectedMessageIds = if (message.id in selectedMessageIds) selectedMessageIds - message.id else selectedMessageIds + message.id
+                                    }
+                                },
+                                onLongClick = {
+                                    if (selectedMessageIds.isNotEmpty()) {
+                                        selectedMessageIds = if (message.id in selectedMessageIds) selectedMessageIds - message.id else selectedMessageIds + message.id
+                                    } else {
+                                        contextMenuMessage = message
+                                    }
+                                },
                                 onUrlClick = { clickedUrl ->
-                                    pendingUrlForSafetyDialog = clickedUrl
+                                    if (appearance.linkSafetyEnabled) {
+                                        pendingUrlForSafetyDialog = clickedUrl
+                                    } else {
+                                        try {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(clickedUrl)))
+                                        } catch (_: Exception) {}
+                                    }
                                 }
                             )
 
-                            Spacer(modifier = Modifier.height(4.dp))
+                                Spacer(modifier = Modifier.height(if (isNextSame) 2.dp else 8.dp))
+                            }
                         }
                     }
                 }
 
-                // ── SMART REPLIES (Colored chips: Green, Yellow, Rose, 40dp tall) ──
+                // ── SMART REPLIES (M3 Expressive Tonal Pills) ──
                 if (canReply && messages.isNotEmpty()) {
                     val smartReplies = listOf(
-                        "Thanks!" to VariantBGreen,
-                        "Sounds good👍" to VariantBYellow,
-                        "I'll call you later" to VariantBRose
+                        Triple("Thanks!", MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurface),
+                        Triple("Sounds good 👍", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer),
+                        Triple("I'll call you later", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
                     )
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(smartReplies) { (suggestion, accent) ->
+                        items(smartReplies) { (suggestion, chipBg, chipFg) ->
                             Surface(
                                 onClick = {
                                     requestRoleOrSend {
                                         viewModel.sendMessage(suggestion, chatId, address)
+                                        viewModel.clearDraft(chatId, address)
+                                        inputText = ""
                                     }
                                 },
-                                shape = AsymmetricPillShape,
-                                color = accent.container,
-                                modifier = Modifier.height(40.dp)
+                                shape = CircleShape,
+                                color = chipBg,
+                                modifier = Modifier.height(38.dp).pressScale()
                             ) {
                                 Box(
                                     modifier = Modifier.padding(horizontal = 14.dp),
@@ -418,7 +856,8 @@ fun ChatDetailScreen(
                                 ) {
                                     Text(
                                         text = suggestion,
-                                        color = accent.onContainer,
+                                        color = chipFg,
+                                        fontFamily = FigtreeFontFamily,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -430,21 +869,26 @@ fun ChatDetailScreen(
 
                 // ── INPUT BAR OR DISABLED REPLY BANNER ──
                 if (!canReply) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .padding(horizontal = 20.dp, vertical = 16.dp)
-                            .navigationBarsPadding(),
-                        contentAlignment = Alignment.Center
+                    Surface(
+                        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "You can't reply to this sender",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFamily = FigtreeFontFamily
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 16.dp)
+                                .navigationBarsPadding(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "You can't reply to this sender",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FigtreeFontFamily
+                            )
+                        }
                     }
                 } else {
                     Column(
@@ -452,20 +896,109 @@ fun ChatDetailScreen(
                             .fillMaxWidth()
                             .navigationBarsPadding()
                     ) {
+                        if (scheduledMessages.isNotEmpty()) {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(scheduledMessages, key = { it.id }) { sched ->
+                                    val timeLabel = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(sched.sendAtMs))
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                                            Text(
+                                                text = "$timeLabel: ${sched.body.take(18)}",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                            Text(
+                                                text = "Send",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.clickable { viewModel.sendScheduledNow(sched) }
+                                            )
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Cancel",
+                                                modifier = Modifier.size(14.dp).clickable { viewModel.cancelScheduledMessage(sched.id) },
+                                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isRecordingAudio) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Icon(Icons.Rounded.Mic, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                        Text(
+                                            text = "Recording voice note · ${recordingSeconds}s",
+                                            fontFamily = JetBrainsMonoFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(onClick = { stopVoiceRecording(false) }) {
+                                            Text("Discard", color = MaterialTheme.colorScheme.error)
+                                        }
+                                        Button(onClick = { stopVoiceRecording(true) }) {
+                                            Text("Send")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(64.dp)
+                                    .height(60.dp)
                                     .clip(CircleShape)
                                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                     .padding(horizontal = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                IconButton(
+                                    onClick = { showAttachSheet = true },
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "Attach or Schedule",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+
                                 IconButton(
                                     onClick = {
                                         if (!showEmojiPicker) {
@@ -475,22 +1008,27 @@ fun ChatDetailScreen(
                                             showEmojiPicker = false
                                         }
                                     },
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(38.dp)
                                 ) {
                                     Icon(
                                         imageVector = if (showEmojiPicker) Icons.Rounded.Keyboard else Icons.Rounded.SentimentSatisfiedAlt,
                                         contentDescription = if (showEmojiPicker) "Keyboard" else "Emoji",
                                         tint = if (showEmojiPicker) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(24.dp)
+                                        modifier = Modifier
+                                            .size(21.dp)
+                                            .expressiveIconBounce(trigger = showEmojiPicker)
                                     )
                                 }
 
                                 BasicTextField(
                                     value = inputText,
                                     onValueChange = { inputText = it },
-                                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                                     interactionSource = textFieldInteractionSource,
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontFamily = FigtreeFontFamily
+                                    ),
                                     singleLine = true,
                                     decorationBox = { innerTextField ->
                                         Box(contentAlignment = Alignment.CenterStart) {
@@ -498,6 +1036,7 @@ fun ChatDetailScreen(
                                                 Text(
                                                     "Message",
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    fontFamily = FigtreeFontFamily,
                                                     fontSize = 15.sp
                                                 )
                                             }
@@ -525,29 +1064,44 @@ fun ChatDetailScreen(
                                         }
                                         viewModel.setSelectedSim(nextSim)
                                     },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer,
-                                    modifier = Modifier.padding(end = 6.dp)
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.padding(end = 6.dp).pressScale()
                                 ) {
                                     Text(
                                         text = currentSimLabel,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontFamily = FigtreeFontFamily,
+                                        fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                                     )
                                 }
 
+                                // Send button: circle while empty, springs to a gold squircle when ready
+                                val sendReady = inputText.isNotBlank()
+                                val sendCorner by animateDpAsState(
+                                    targetValue = if (sendReady) 18.dp else 24.dp,
+                                    animationSpec = ExpressiveMotion.fastSpatial(),
+                                    label = "sendCorner"
+                                )
+                                val sendColor by animateColorAsState(
+                                    targetValue = if (sendReady) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.surfaceContainer,
+                                    animationSpec = ExpressiveMotion.defaultEffects(),
+                                    label = "sendColor"
+                                )
                                 Box(
                                     modifier = Modifier
-                                        .size(52.dp)
-                                        .clip(CircleShape)
-                                        .background(if (inputText.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer)
+                                        .size(48.dp)
+                                        .pressScale(scaleFactor = 0.9f)
+                                        .clip(RoundedCornerShape(sendCorner.coerceAtLeast(0.dp)))
+                                        .background(sendColor)
                                         .clickable {
                                             if (inputText.isNotBlank()) {
                                                 val textToSend = inputText
                                                 requestRoleOrSend {
                                                     viewModel.sendMessage(textToSend, chatId, address)
+                                                    viewModel.clearDraft(chatId, address)
                                                     inputText = ""
                                                 }
                                             }
@@ -557,8 +1111,10 @@ fun ChatDetailScreen(
                                     Icon(
                                         Icons.AutoMirrored.Rounded.Send,
                                         contentDescription = "Send",
-                                        tint = if (inputText.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.outline,
-                                        modifier = Modifier.size(22.dp)
+                                        tint = if (sendReady) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.outline,
+                                        modifier = Modifier
+                                            .size(21.dp)
+                                            .expressiveIconActiveWobble(active = sendReady, activeScale = 1.12f, activeRotation = -10f)
                                     )
                                 }
                             }
@@ -566,8 +1122,8 @@ fun ChatDetailScreen(
 
                         AnimatedVisibility(
                             visible = showEmojiPicker,
-                            enter = androidx.compose.animation.expandVertically() + fadeIn(),
-                            exit = androidx.compose.animation.shrinkVertically() + fadeOut()
+                            enter = androidx.compose.animation.expandVertically(animationSpec = ExpressiveMotion.defaultSpatial()) + fadeIn(ExpressiveMotion.defaultEffects()),
+                            exit = androidx.compose.animation.shrinkVertically(animationSpec = ExpressiveMotion.defaultSpatial()) + fadeOut(ExpressiveMotion.fastEffects())
                         ) {
                             BromeEmojiPicker(
                                 onEmojiSelect = { emoji ->
@@ -595,6 +1151,279 @@ fun ChatDetailScreen(
         LinkSafetyDialog(
             url = targetUrl,
             onDismiss = { pendingUrlForSafetyDialog = null }
+        )
+    }
+
+    if (showDeleteThreadDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteThreadDialog = false },
+            title = { Text("Delete Conversation?") },
+            text = { Text("Move all messages in this conversation to Trash?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteThreadDialog = false
+                        viewModel.deleteCurrentThread()
+                        BromeToast.show(context, "Moved to Trash")
+                        onBack()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { showDeleteThreadDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    contextMenuMessage?.let { msg ->
+        ModalBottomSheet(
+            onDismissRequest = { contextMenuMessage = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = msg.body.take(60),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+                listOf(
+                    Triple(Icons.Rounded.ContentCopy, "Copy message") {
+                        val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cb.setPrimaryClip(ClipData.newPlainText("Message", msg.body))
+                        BromeToast.show(context, "Message copied")
+                    },
+                    Triple(Icons.AutoMirrored.Rounded.ForwardToInbox, "Forward message") {
+                        messageToForward = msg
+                    },
+                    Triple(Icons.Rounded.CheckCircleOutline, "Select multiple") {
+                        selectedMessageIds = setOf(msg.id)
+                    },
+                    Triple(Icons.Rounded.DeleteOutline, "Delete message") {
+                        viewModel.deleteMessages(setOf(msg.id))
+                        BromeToast.show(context, "Message deleted")
+                    }
+                ).forEachIndexed { idx, (ic, label, act) ->
+                    Surface(
+                        onClick = {
+                            contextMenuMessage = null
+                            act()
+                        },
+                        shape = expressiveGroupedShape(idx, 4, outerRadius = 24.dp, innerRadius = 8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(ic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(label, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    messageToForward?.let { msg ->
+        var fwdRecipient by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { messageToForward = null },
+            title = { Text("Forward Message") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(msg.body.take(120), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    OutlinedTextField(
+                        value = fwdRecipient,
+                        onValueChange = { fwdRecipient = it },
+                        label = { Text("Phone number") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val target = fwdRecipient.trim()
+                        if (target.isNotBlank()) {
+                            requestRoleOrSend {
+                                viewModel.forwardMessageTo(target, msg.body)
+                                BromeToast.show(context, "Forwarded to $target")
+                            }
+                            messageToForward = null
+                        }
+                    }
+                ) { Text("Send") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, msg.body)
+                    }
+                    context.startActivity(Intent.createChooser(share, "Forward via"))
+                    messageToForward = null
+                }) { Text("System Share") }
+            }
+        )
+    }
+
+    if (showAttachSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAttachSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Attach or Schedule", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                listOf(
+                    Triple(Icons.Rounded.Image, "Photo / Image") { imagePickerLauncher.launch("image/*") },
+                    Triple(Icons.Rounded.AttachFile, "Document / File") { filePickerLauncher.launch(arrayOf("*/*")) },
+                    Triple(Icons.Rounded.Mic, "Record Voice Note") {
+                        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                        if (hasMic) startVoiceRecording() else micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    },
+                    Triple(Icons.AutoMirrored.Rounded.ScheduleSend, "Schedule SMS") { showScheduleDialog = true }
+                ).forEachIndexed { idx, (ic, title, action) ->
+                    Surface(
+                        onClick = {
+                            showAttachSheet = false
+                            action()
+                        },
+                        shape = expressiveGroupedShape(idx, 4, outerRadius = 24.dp, innerRadius = 8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(ic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text(title, fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showScheduleDialog) {
+        var schedText by remember { mutableStateOf(inputText) }
+        val alarmManager = remember(context) { context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager }
+        var needsExactAlarmPermission by remember {
+            mutableStateOf(
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    alarmManager?.canScheduleExactAlarms() == false
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { showScheduleDialog = false },
+            title = { Text("Schedule Message") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (needsExactAlarmPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    "Exact alarms permission helps scheduled SMS fire right on time.",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                                TextButton(
+                                    onClick = {
+                                        val alarmIntent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                            data = Uri.parse("package:${context.packageName}")
+                                        }
+                                        runCatching { context.startActivity(alarmIntent) }
+                                        needsExactAlarmPermission = alarmManager?.canScheduleExactAlarms() == false
+                                    }
+                                ) {
+                                    Text("Allow Exact Alarms")
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = schedText,
+                        onValueChange = { schedText = it },
+                        label = { Text("Message text") },
+                        maxLines = 3
+                    )
+                    Text("Pick delivery time:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            "15 min" to 15 * 60 * 1000L,
+                            "1 hour" to 60 * 60 * 1000L
+                        ).forEach { (lbl, offset) ->
+                            FilledTonalButton(onClick = {
+                                if (schedText.isNotBlank()) {
+                                    requestRoleOrSend {
+                                        viewModel.scheduleMessage(schedText.trim(), System.currentTimeMillis() + offset, chatId, address)
+                                        inputText = ""
+                                        BromeToast.show(context, "Scheduled for $lbl from now")
+                                    }
+                                    showScheduleDialog = false
+                                }
+                            }) { Text(lbl, fontSize = 12.sp) }
+                        }
+                        FilledTonalButton(onClick = {
+                            val cal = Calendar.getInstance()
+                            DatePickerDialog(
+                                context,
+                                { _, y, m, d ->
+                                    TimePickerDialog(
+                                        context,
+                                        { _, h, min ->
+                                            val targetCal = Calendar.getInstance().apply {
+                                                set(y, m, d, h, min, 0)
+                                            }
+                                            val sendAt = targetCal.timeInMillis.coerceAtLeast(System.currentTimeMillis() + 60_000L)
+                                            if (schedText.isNotBlank()) {
+                                                requestRoleOrSend {
+                                                    viewModel.scheduleMessage(schedText.trim(), sendAt, chatId, address)
+                                                    inputText = ""
+                                                    BromeToast.show(context, "Message scheduled")
+                                                }
+                                                showScheduleDialog = false
+                                            }
+                                        },
+                                        cal.get(Calendar.HOUR_OF_DAY),
+                                        cal.get(Calendar.MINUTE),
+                                        false
+                                    ).show()
+                                },
+                                cal.get(Calendar.YEAR),
+                                cal.get(Calendar.MONTH),
+                                cal.get(Calendar.DAY_OF_MONTH)
+                            ).show()
+                        }) { Text("Custom", fontSize = 12.sp) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { showScheduleDialog = false }) { Text("Close") } }
         )
     }
 }

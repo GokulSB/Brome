@@ -23,49 +23,79 @@ object FinanceCategorizer {
 
     private const val PREFS_NAME = "finance_category_overrides"
 
-    fun getExpenseCategory(sender: String, body: String, context: Context): ExpenseCategory {
-        val override = getOverride(sender, context)
-        if (override != null) {
-            try {
-                return ExpenseCategory.valueOf(override)
-            } catch (e: Exception) { /* continue */ }
+    fun getExpenseCategory(sender: String, body: String, context: Context? = null): ExpenseCategory {
+        if (context != null) {
+            val override = getOverride(sender, context)
+            if (override != null) {
+                try {
+                    return ExpenseCategory.valueOf(override)
+                } catch (_: Exception) {}
+            }
         }
 
         val text = "$sender $body".lowercase()
         return when {
-            text.containsAny("swiggy", "zomato", "restaurant", "food", "cafe", "dining", "mcdonalds", "starbucks", "dominos", "kfc", "eats") -> ExpenseCategory.FOOD
-            text.containsAny("uber", "ola", "rapido", "irctc", "metro", "fuel", "petrol", "diesel", "parking", "toll", "cab", "ride") -> ExpenseCategory.TRANSPORT
-            text.containsAny("amazon", "flipkart", "myntra", "ajio", "retail", "store", "fashion", "mall", "purchase", "mart", "supermarket") -> ExpenseCategory.SHOPPING
-            text.containsAny("netflix", "spotify", "prime", "youtube", "apple", "hotstar", "google", "subscription", "membership") -> ExpenseCategory.SUBSCRIPTIONS
-            text.containsAny("bill", "utility", "electricity", "water", "gas", "recharge", "mobile", "broadband", "dth", "bescom", "airtel", "jio") -> ExpenseCategory.BILLS
+            text.containsAny(
+                "swiggy", "zomato", "restaurant", "food", "cafe", "coffee", "dining",
+                "mcdonalds", "starbucks", "dominos", "kfc", "eats", "ubereats", "doordash",
+                "grubhub", "burger", "pizza", "bakery", "blinkit", "zepto", "instamart", "bigbasket"
+            ) -> ExpenseCategory.FOOD
+            text.containsAny(
+                "uber", "ola", "rapido", "lyft", "irctc", "metro", "fuel", "petrol", "diesel",
+                "gas station", "shell", "bpcl", "hpcl", "iocl", "parking", "toll", "fastag",
+                "cab", "ride", "airline", "indigo", "flight", "transit", "rail"
+            ) -> ExpenseCategory.TRANSPORT
+            text.containsAny(
+                "amazon", "flipkart", "myntra", "ajio", "nykaa", "meesho", "walmart", "target",
+                "bestbuy", "ebay", "retail", "store", "fashion", "mall", "purchase", "mart",
+                "supermarket", "grocery", "dmart", "ikea", "shopping"
+            ) -> ExpenseCategory.SHOPPING
+            text.containsAny(
+                "netflix", "spotify", "prime", "youtube", "apple", "hotstar", "disney",
+                "hulu", "google one", "icloud", "chatgpt", "openai", "subscription", "membership",
+                "recurring", "autopay"
+            ) -> ExpenseCategory.SUBSCRIPTIONS
+            text.containsAny(
+                "bill", "utility", "electricity", "water", "gas", "recharge", "mobile",
+                "broadband", "wifi", "fiber", "dth", "bescom", "airtel", "jio", "vi ",
+                "bsnl", "verizon", "att", "t-mobile", "comcast", "rent", "insurance", "emi", "loan"
+            ) -> ExpenseCategory.BILLS
             else -> ExpenseCategory.OTHER
         }
     }
 
-    fun getIncomeCategory(sender: String, body: String, context: Context): IncomeCategory {
-        val override = getOverride(sender, context)
-        if (override != null) {
-            try {
-                return IncomeCategory.valueOf(override)
-            } catch (e: Exception) { /* continue */ }
+    fun getIncomeCategory(sender: String, body: String, context: Context? = null): IncomeCategory {
+        if (context != null) {
+            val override = getOverride(sender, context)
+            if (override != null) {
+                try {
+                    return IncomeCategory.valueOf(override)
+                } catch (_: Exception) {}
+            }
         }
 
         val text = "$sender $body".lowercase()
         return when {
-            text.containsAny("salary", "payroll", "stipend", "wages") -> IncomeCategory.SALARY
-            text.containsAny("refund", "cashback", "reversed", "reversal") -> IncomeCategory.REFUNDS
-            text.containsAny("interest", "dividend", "yield") -> IncomeCategory.INTEREST
+            text.containsAny("salary", "payroll", "stipend", "wages", "paycheck", "direct deposit") -> IncomeCategory.SALARY
+            text.containsAny("refund", "cashback", "reversed", "reversal", "chargeback") -> IncomeCategory.REFUNDS
+            text.containsAny("interest", "dividend", "yield", "bonus") -> IncomeCategory.INTEREST
             else -> IncomeCategory.TRANSFERS
         }
     }
 
     fun setOverride(merchant: String, categoryName: String, context: Context) {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString(merchant.lowercase().trim(), categoryName).apply()
+        FinanceStateManager.notifyChanged()
+    }
+
+    fun clearAllOverrides(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().clear().apply()
     }
 
     private fun getOverride(merchant: String, context: Context): String? {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getString(merchant.lowercase().trim(), null)
     }
 
@@ -73,7 +103,6 @@ object FinanceCategorizer {
         return keywords.any { this.contains(it) }
     }
 
-    // Chart Colors (Dark and Light sets)
     fun getChartColor(categoryLabel: String, isDark: Boolean): Color {
         return when (categoryLabel) {
             "Bills" -> if (isDark) Color(0xFF6FE0D0) else Color(0xFF1F7A3E)

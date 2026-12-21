@@ -19,7 +19,24 @@ class SmsReceiver : BroadcastReceiver() {
 
 class MmsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        // Handle incoming MMS
+        val action = intent.action ?: return
+        if (action == Telephony.Sms.Intents.WAP_PUSH_DELIVER_ACTION ||
+            action == Telephony.Sms.Intents.WAP_PUSH_RECEIVED_ACTION
+        ) {
+            val pending = goAsync()
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    val pdu = intent.getByteArrayExtra("data")
+                    MmsPduHelper.downloadIncomingMms(context, pdu)
+                    context.sendBroadcast(Intent("com.ripple.chat.NEW_SMS").apply {
+                        setPackage(context.packageName)
+                    })
+                } catch (_: Exception) {
+                } finally {
+                    pending.finish()
+                }
+            }
+        }
     }
 }
 

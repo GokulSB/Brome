@@ -68,18 +68,10 @@ class ChatUnreadStatusTest {
     }
 
     @Test
-    fun testDynamicIslandUsesSystemFont() {
-        // Verify no occurrences of DefaultBricolageFontFamily in island package
+    fun testDynamicIslandRemovedFromApp() {
         val islandDir = File("src/main/java/com/ripple/chat/island")
-        val ktFiles = islandDir.walk().filter { it.extension == "kt" }.toList()
-        assertTrue("Island package files should exist", ktFiles.isNotEmpty())
-
-        for (file in ktFiles) {
-            val content = file.readText()
-            assertFalse(
-                "File ${file.name} should not reference DefaultBricolageFontFamily, must use system font",
-                content.contains("DefaultBricolageFontFamily")
-            )
-        }
+        assertFalse("Island package directory should be removed", islandDir.exists())
+        val settingsScreen = File("src/main/java/com/ripple/chat/ui/settings/DynamicIslandSettingsScreen.kt")
+        assertFalse("DynamicIslandSettingsScreen should be removed", settingsScreen.exists())
     }
 }

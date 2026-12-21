@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -57,9 +58,10 @@ class ChatsViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedThreadIds = MutableStateFlow<Set<Long>>(emptySet())
     val selectedThreadIds: StateFlow<Set<Long>> = _selectedThreadIds.asStateFlow()
 
-    val otpBannerManager = OtpBannerManager()
+    val otpBannerManager = OtpBannerManager(application)
     val otpBannerItems = otpBannerManager.items
     val dismissedOtpIds = otpBannerManager.dismissedIds
+    private var otpExpiryJob: Job? = null
 
     private val _threads = MutableStateFlow<List<ChatThread>>(emptyList())
     val threads: StateFlow<List<ChatThread>> = _threads.asStateFlow()
@@ -121,6 +123,26 @@ class ChatsViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Re-classify threads immediately whenever user adds/removes category keywords
+        viewModelScope.launch {
+            com.ripple.chat.data.CategoryKeywordManager.keywordsVersion.drop(1).collect {
+                loadThreads()
+            }
+        }
+
+        // Automatically remove OTP banner cards the exact moment their validity timer finishes
+        viewModelScope.launch {
+            otpBannerManager.items.collect { items ->
+                otpExpiryJob?.cancel()
+                val nextExpiry = items.minOfOrNull { it.expiresAt } ?: return@collect
+                otpExpiryJob = launch {
+                    val waitMs = (nextExpiry - System.currentTimeMillis()).coerceAtLeast(0L)
+                    if (waitMs > 0L) delay(waitMs)
+                    otpBannerManager.pruneExpired()
+                }
+            }
+        }
+
         // Periodic loop: auto-delete cleanup every 60 seconds
         viewModelScope.launch {
             while (true) {
@@ -142,6 +164,7 @@ class ChatsViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun performPeriodicAutoDelete(now: Long) {
+        otpBannerManager.pruneExpired(now)
         val appearance = currentAppearance ?: bromeSettings.appearanceFlow.first()
         val starredIds = _starredThreadIds.value
         val currentList = _threads.value
@@ -190,6 +213,7 @@ class ChatsViewModel(application: Application) : AndroidViewModel(application) {
             com.ripple.chat.data.ConversationRebuilder.rebuild(getApplication())
             val now = System.currentTimeMillis()
             val allThreads = repository.getConversations().toMutableList()
+            com.ripple.chat.data.DraftsManager.refreshCache(getApplication())
             val deletedIds = trashManager.getDeletedThreadIds()
             val appearance = currentAppearance ?: bromeSettings.appearanceFlow.first()
             val starredIds = _starredThreadIds.value
@@ -303,15 +327,20 @@ class ChatsViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteThread(threadId: Long) {
         trashManager.softDelete(threadId)
         _threads.value = _threads.value.filter { it.threadId != threadId }
+        otpBannerManager.scanThreads(_threads.value)
+        com.ripple.chat.data.finance.FinanceStateManager.notifyChanged()
     }
 
     fun deleteThreads(threadIds: Set<Long>) {
         trashManager.softDelete(threadIds)
         _threads.value = _threads.value.filter { it.threadId !in threadIds }
+        otpBannerManager.scanThreads(_threads.value)
+        com.ripple.chat.data.finance.FinanceStateManager.notifyChanged()
     }
 
     fun restoreThreads(threadIds: Set<Long>) {
         trashManager.restore(threadIds)
+        com.ripple.chat.data.finance.FinanceStateManager.notifyChanged()
         loadThreads()
     }
 

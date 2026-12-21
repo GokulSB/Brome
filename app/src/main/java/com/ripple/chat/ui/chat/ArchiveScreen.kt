@@ -1,5 +1,8 @@
 package com.ripple.chat.ui.chat
 
+import com.ripple.chat.ui.components.BromeHeaderContainer
+import com.ripple.chat.ui.components.BromeBodyContainer
+import com.ripple.chat.ui.components.BromeHeaderIconButton
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
@@ -18,6 +21,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -25,6 +29,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.ripple.chat.R
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ripple.chat.data.ChatThread
@@ -70,12 +75,19 @@ fun ArchiveScreen(
         chatsViewModel.clearSelection()
     }
 
-    Box(modifier = modifier.fillMaxSize().statusBarsPadding()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp)
-        ) {
+    val appearance = com.ripple.chat.theme.LocalBromeAppearance.current
+    Box(modifier = modifier.fillMaxSize()) {
+        com.ripple.chat.theme.BromeBackground(
+            design = appearance.backgroundDesign,
+            seed = appearance.backgroundSeed,
+            washLevel = appearance.gradientWashLevel
+        )
+        Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+            ) {
             Spacer(modifier = Modifier.height(10.dp))
 
             // Header Row
@@ -96,47 +108,15 @@ fun ArchiveScreen(
                     }
                 )
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        onClick = onBack,
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.size(52.dp).pressScale()
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = stringResource(R.string.back),
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.width(16.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.archive_title),
-                            fontFamily = BricolageFontFamily,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
-                            fontSize = 40.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = stringResource(R.string.archive_subtitle),
-                            fontFamily = FigtreeFontFamily,
-                            fontSize = 14.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                ExpressiveScreenHeader(
+                    eyebrow = "ARCHIVED THREADS",
+                    title = stringResource(R.string.archive_title),
+                    subtitle = stringResource(R.string.archive_subtitle),
+                    onBack = onBack
+                )
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             if (archivedThreads.isEmpty()) {
                 // Empty State
@@ -149,67 +129,86 @@ fun ArchiveScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
                             modifier = Modifier
-                                .size(80.dp)
+                                .size(84.dp)
+                                .expressiveIconSpin(durationMs = 20000)
                                 .clip(Cookie8Shape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                .background(MaterialTheme.colorScheme.surfaceContainer),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 Icons.Rounded.Archive,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .expressiveIconPulse()
                             )
                         }
                         Spacer(modifier = Modifier.height(16.dp))
                         Text(
                             text = stringResource(R.string.archive_empty),
                             fontFamily = BricolageFontFamily,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold,
                             fontSize = 20.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
             } else {
-                val navPillHeightDp = LocalBromeAppearance.current.navPillHeightDp
+                val archiveListState = androidx.compose.foundation.lazy.rememberLazyListState()
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = (navPillHeightDp + 48).dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    state = archiveListState,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(bottom = 140.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     itemsIndexed(archivedThreads, key = { _, thread -> thread.threadId }) { index, thread ->
                         val isSelected = selectedThreadIds.contains(thread.threadId)
+                        val rowShape = expressiveGroupedShape(index, archivedThreads.size, outerRadius = appearance.cornerRadius.coerceIn(14f, 32f).dp, innerRadius = 8.dp)
 
-                        TideMessageRow(
-                            thread = thread,
-                            index = index,
-                            searchQuery = "",
-                            isSelected = isSelected,
-                            isStarred = false,
-                            onClick = {
-                                if (isSelectionMode) {
-                                    chatsViewModel.toggleSelection(thread.threadId)
-                                } else {
-                                    onNavigateToChat(thread.threadId.toString(), thread.address, thread.category.name, thread.contactName, thread.contactPhotoUri)
+                        val rowItem: @Composable () -> Unit = {
+                            TideMessageRow(
+                                thread = thread,
+                                index = index,
+                                searchQuery = "",
+                                isSelected = isSelected,
+                                isStarred = false,
+                                itemShape = rowShape,
+                                modifier = Modifier.expressiveListScrollTransform(
+                                    listState = archiveListState,
+                                    itemKey = thread.threadId,
+                                    style = appearance.listScrollAnimation
+                                ),
+                                onClick = {
+                                    if (isSelectionMode) {
+                                        chatsViewModel.toggleSelection(thread.threadId)
+                                    } else {
+                                        onNavigateToChat(thread.threadId.toString(), thread.address, thread.category.name, thread.contactName, thread.contactPhotoUri)
+                                    }
+                                },
+                                onLongClick = {
+                                    if (!isSelectionMode) {
+                                        chatsViewModel.setSelectionMode(true)
+                                        chatsViewModel.toggleSelection(thread.threadId)
+                                    } else {
+                                        chatsViewModel.toggleSelection(thread.threadId)
+                                    }
                                 }
-                            },
-                            onLongClick = {
-                                if (!isSelectionMode) {
-                                    chatsViewModel.setSelectionMode(true)
-                                    chatsViewModel.toggleSelection(thread.threadId)
-                                } else {
-                                    chatsViewModel.toggleSelection(thread.threadId)
-                                }
-                            }
-                        )
+                            )
+                        }
+
+                        Box(
+                            modifier = expressiveItemMotion(appearance.listScrollAnimation)
+                        ) {
+                            rowItem()
+                        }
                     }
 
                     item {
                         Spacer(modifier = Modifier.height(12.dp))
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = MaterialTheme.colorScheme.surfaceContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Box(
@@ -217,7 +216,7 @@ fun ArchiveScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Swipe or select a conversation to move it back to your inbox",
+                                    text = "Long-press a conversation to move it back to your inbox",
                                     fontSize = 12.sp,
                                     fontFamily = FigtreeFontFamily,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -324,7 +323,9 @@ fun ArchiveScreen(
             exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 100.dp)
+                .zIndex(95f)
+                .navigationBarsPadding()
+                .padding(bottom = 132.dp)
                 .semantics { this.liveRegion = LiveRegionMode.Polite }
         ) {
             snackbarMessage?.let { msg ->
@@ -337,6 +338,7 @@ fun ArchiveScreen(
                     }
                 )
             }
+        }
         }
     }
 

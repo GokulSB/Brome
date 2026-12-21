@@ -1,5 +1,8 @@
 package com.ripple.chat.ui.chat
 
+import com.ripple.chat.ui.components.BromeHeaderContainer
+import com.ripple.chat.ui.components.BromeBodyContainer
+import com.ripple.chat.ui.components.BromeHeaderIconButton
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
@@ -11,7 +14,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -22,7 +27,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -46,12 +57,15 @@ fun StarredScreen(
     starredThreads: List<ChatThread>,
     onUnstarThread: (Long) -> Unit,
     onNavigateToChat: (String, String?, String?, String?, String?) -> Unit,
+    onNavigateToProfile: (String?) -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onRowSwipeActiveChange: (Boolean) -> Unit = {},
+    onShowUndo: ((String, () -> Unit) -> Unit)? = null,
     chatsViewModel: ChatsViewModel = viewModel()
 ) {
     val context = LocalContext.current
-    val dark = isSystemInDarkTheme()
+    val dark = LocalIsDarkTheme.current
     var selectedFilter by remember { mutableStateOf("All") }
     var searchQuery by remember { mutableStateOf("") }
     var isSearchVisible by remember { mutableStateOf(false) }
@@ -61,13 +75,20 @@ fun StarredScreen(
 
     var showReminderDialog by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+    var revealedActionsThreadId by remember { mutableStateOf<Long?>(null) }
+    val starredListState = rememberLazyListState()
+    val appearanceNow = LocalBromeAppearance.current
 
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
     var undoAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val showUndo: (String, () -> Unit) -> Unit = { msg, undo ->
-        snackbarMessage = msg
-        undoAction = undo
+        if (onShowUndo != null) {
+            onShowUndo(msg, undo)
+        } else {
+            snackbarMessage = msg
+            undoAction = undo
+        }
     }
 
     LaunchedEffect(snackbarMessage) {
@@ -102,78 +123,100 @@ fun StarredScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp)
         ) {
             Spacer(modifier = Modifier.height(10.dp))
 
             // Header Row
-            if (isSelectionMode) {
-                val allSelected = filteredList.isNotEmpty() && selectedThreadIds.size >= filteredList.size && filteredList.all { it.threadId in selectedThreadIds }
-                TideSelectionTopBar(
-                    selectedCount = selectedThreadIds.size,
-                    isAllSelected = allSelected,
-                    onCloseClick = {
-                        chatsViewModel.clearSelection()
-                    },
-                    onSelectAllClick = {
-                        if (allSelected) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                if (isSelectionMode) {
+                    val allSelected = filteredList.isNotEmpty() && selectedThreadIds.size >= filteredList.size && filteredList.all { it.threadId in selectedThreadIds }
+                    TideSelectionTopBar(
+                        selectedCount = selectedThreadIds.size,
+                        isAllSelected = allSelected,
+                        onCloseClick = {
                             chatsViewModel.clearSelection()
-                        } else {
-                            chatsViewModel.selectAll(filteredList.map { it.threadId })
+                        },
+                        onSelectAllClick = {
+                            if (allSelected) {
+                                chatsViewModel.clearSelection()
+                            } else {
+                                chatsViewModel.selectAll(filteredList.map { it.threadId })
+                            }
                         }
-                    }
-                )
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        onClick = onBack,
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.size(52.dp).pressScale()
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = stringResource(R.string.back),
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
+                    )
+                } else {
+                    ExpressiveScreenHeader(
+                        eyebrow = "SAVED THREADS",
+                        title = stringResource(R.string.starred_title),
+                        subtitle = stringResource(R.string.starred_subtitle, starredThreads.size),
+                        onBack = onBack,
+                        actions = {
+                            BromeHeaderIconButton(
+                                onClick = {
+                                    if (isSearchVisible && searchQuery.isNotEmpty()) searchQuery = ""
+                                    isSearchVisible = !isSearchVisible
+                                },
+                                icon = if (isSearchVisible) Icons.Rounded.Close else Icons.Rounded.Search,
+                                contentDescription = stringResource(R.string.search)
                             )
                         }
-                    }
+                    )
+                }
+            }
 
-                    Spacer(modifier = Modifier.width(16.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.starred_title),
-                            fontFamily = BricolageFontFamily,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 40.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = stringResource(R.string.starred_subtitle, starredThreads.size),
-                            fontFamily = FigtreeFontFamily,
-                            fontSize = 14.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    Surface(
-                        onClick = { isSearchVisible = !isSearchVisible },
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.size(52.dp).pressScale()
+            AnimatedVisibility(
+                visible = isSearchVisible && !isSelectionMode,
+                enter = expandVertically(animationSpec = ExpressiveMotion.defaultSpatial()) + fadeIn(),
+                exit = shrinkVertically(animationSpec = ExpressiveMotion.defaultSpatial()) + fadeOut()
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .height(48.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(modifier = Modifier.weight(1f)) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search starred...",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    fontFamily = FigtreeFontFamily,
+                                    fontSize = 14.sp
+                                )
+                            }
+                            androidx.compose.foundation.text.BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                textStyle = LocalTextStyle.current.copy(
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontFamily = FigtreeFontFamily,
+                                    fontSize = 14.sp
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
                             Icon(
-                                if (isSearchVisible) Icons.Rounded.Close else Icons.Rounded.Search,
-                                contentDescription = stringResource(R.string.search),
+                                Icons.Rounded.Close,
+                                contentDescription = "Clear",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(18.dp).clickable { searchQuery = "" }
                             )
                         }
                     }
@@ -184,7 +227,9 @@ fun StarredScreen(
 
             // Filter Chips Row
             if (!isSelectionMode) {
+                val inactiveBadgeBg = if (dark) ChipMutedBgDark else MaterialTheme.colorScheme.surfaceContainerHighest
                 LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val filters = listOf(
@@ -200,25 +245,48 @@ fun StarredScreen(
                             onClick = { selectedFilter = filter },
                             shape = CircleShape,
                             color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier.height(38.dp).pressScale()
+                            modifier = Modifier.height(40.dp).pressScale()
                         ) {
-                            Box(
+                            Row(
                                 modifier = Modifier.padding(horizontal = 16.dp),
-                                contentAlignment = Alignment.Center
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = "$filter · $count",
-                                    fontSize = 13.sp,
+                                    text = filter,
+                                    fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = FigtreeFontFamily,
-                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.secondary
                                 )
+                                if (count > 0) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else inactiveBadgeBg,
+                                        modifier = Modifier.height(22.dp).defaultMinSize(minWidth = 22.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(horizontal = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = count.toString(),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = FigtreeFontFamily,
+                                                color = if (isSelected) {
+                                                    if (dark) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+                                                } else MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
             }
 
             if (filteredList.isEmpty()) {
@@ -232,23 +300,26 @@ fun StarredScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(
                             modifier = Modifier
-                                .size(80.dp)
+                                .size(84.dp)
+                                .expressiveIconSpin(durationMs = 18000)
                                 .clip(Cookie8Shape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                .background(MaterialTheme.colorScheme.surfaceContainer),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 Icons.Rounded.Star,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .expressiveIconPulse()
                             )
                         }
                         Spacer(modifier = Modifier.height(16.dp))
                         Text(
                             text = stringResource(R.string.starred_empty),
                             fontFamily = BricolageFontFamily,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.ExtraBold,
                             fontSize = 20.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -262,37 +333,87 @@ fun StarredScreen(
                     }
                 }
             } else {
-                val navPillHeightDp = LocalBromeAppearance.current.navPillHeightDp
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = (navPillHeightDp + 48).dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    state = starredListState,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 140.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     itemsIndexed(filteredList, key = { _, thread -> thread.threadId }) { index, thread ->
                         val isSelected = selectedThreadIds.contains(thread.threadId)
+                        val isActionsRevealed = revealedActionsThreadId == thread.threadId
+                        val rowShape = expressiveGroupedShape(index, filteredList.size, outerRadius = appearanceNow.cornerRadius.coerceIn(14f, 32f).dp, innerRadius = 8.dp)
 
-                        TideMessageRow(
-                            thread = thread,
-                            index = index,
-                            searchQuery = searchQuery,
-                            isSelected = isSelected,
-                            isStarred = true,
-                            onClick = {
-                                if (isSelectionMode) {
+                        val rowItem: @Composable () -> Unit = {
+                            TideMessageRow(
+                                thread = thread,
+                                index = index,
+                                searchQuery = searchQuery,
+                                isSelected = isSelected,
+                                isStarred = true,
+                                itemShape = rowShape,
+                                isActionsRevealed = isActionsRevealed,
+                                onToggleRevealActions = { show ->
+                                    revealedActionsThreadId = if (show) thread.threadId else null
+                                },
+                                onAvatarClick = {
+                                    revealedActionsThreadId = null
+                                    onNavigateToProfile(thread.address)
+                                },
+                                onAvatarLongClick = {
+                                    revealedActionsThreadId = null
+                                    if (!isSelectionMode) {
+                                        chatsViewModel.setSelectionMode(true)
+                                    }
                                     chatsViewModel.toggleSelection(thread.threadId)
-                                } else {
-                                    onNavigateToChat(thread.threadId.toString(), thread.address, thread.category.name, thread.contactName, thread.contactPhotoUri)
+                                },
+                                onQuickArchive = {
+                                    chatsViewModel.archiveThreads(setOf(thread.threadId))
+                                    showUndo("Archived conversation") {
+                                        chatsViewModel.unarchiveThreads(setOf(thread.threadId))
+                                    }
+                                },
+                                onQuickStar = {
+                                    onUnstarThread(thread.threadId)
+                                    showUndo("Removed from Starred") {
+                                        chatsViewModel.starThreads(setOf(thread.threadId))
+                                    }
+                                },
+                                onQuickDelete = {
+                                    chatsViewModel.deleteThread(thread.threadId)
+                                    showUndo("Moved conversation to Trash") {
+                                        chatsViewModel.restoreThreads(setOf(thread.threadId))
+                                    }
+                                },
+                                modifier = Modifier.expressiveListScrollTransform(
+                                    listState = starredListState,
+                                    itemKey = thread.threadId,
+                                    style = appearanceNow.listScrollAnimation
+                                ),
+                                onClick = {
+                                    if (isSelectionMode) {
+                                        chatsViewModel.toggleSelection(thread.threadId)
+                                    } else {
+                                        revealedActionsThreadId = null
+                                        onNavigateToChat(thread.threadId.toString(), thread.address, thread.category.name, thread.contactName, thread.contactPhotoUri)
+                                    }
+                                },
+                                onLongClick = {
+                                    if (!isSelectionMode) {
+                                        chatsViewModel.setSelectionMode(true)
+                                        chatsViewModel.toggleSelection(thread.threadId)
+                                    } else {
+                                        chatsViewModel.toggleSelection(thread.threadId)
+                                    }
                                 }
-                            },
-                            onLongClick = {
-                                if (!isSelectionMode) {
-                                    chatsViewModel.setSelectionMode(true)
-                                    chatsViewModel.toggleSelection(thread.threadId)
-                                } else {
-                                    chatsViewModel.toggleSelection(thread.threadId)
-                                }
-                            }
-                        )
+                            )
+                        }
+
+                        Box(
+                            modifier = expressiveItemMotion(appearanceNow.listScrollAnimation)
+                        ) {
+                            rowItem()
+                        }
                     }
                 }
             }
@@ -386,14 +507,16 @@ fun StarredScreen(
             )
         }
 
-        // UNDO SNACKBAR
+        // UNDO SNACKBAR (Standalone fallback above bottom nav)
         AnimatedVisibility(
             visible = snackbarMessage != null && !isSelectionMode,
             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
             exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 100.dp)
+                .zIndex(95f)
+                .navigationBarsPadding()
+                .padding(bottom = 132.dp)
                 .semantics { this.liveRegion = LiveRegionMode.Polite }
         ) {
             snackbarMessage?.let { msg ->

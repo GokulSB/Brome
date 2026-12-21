@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.compose.animation.*
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -21,10 +22,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.TooltipAnchorPosition
@@ -33,7 +37,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -48,14 +54,18 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
+import kotlin.math.roundToInt
 import android.provider.Telephony
 import com.ripple.chat.R
 import com.ripple.chat.data.ChatThread
@@ -68,115 +78,460 @@ import com.ripple.chat.ui.chat.formatAmountCompact
 import com.ripple.chat.ui.chat.formatTime
 import kotlinx.coroutines.delay
 
+fun userProfileIconForKey(key: String): ImageVector? = when (key.uppercase()) {
+    "PERSON" -> Icons.Rounded.Person
+    "FACE" -> Icons.Rounded.SentimentSatisfiedAlt
+    "BOLT" -> Icons.Rounded.Bolt
+    "SPARKLES" -> Icons.Rounded.AutoAwesome
+    "STAR" -> Icons.Rounded.Star
+    "PETS" -> Icons.Rounded.Pets
+    "ROCKET" -> Icons.Rounded.RocketLaunch
+    "PALETTE" -> Icons.Rounded.Palette
+    else -> null
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
-// 1. TOP ROW: SEARCH PILL + RECYCLE BIN + SETTINGS
+// 1. TOP ROW: M3 EXPRESSIVE HEADER ("BROME MESSAGES / Inbox" + Search & Profile)
 // ─────────────────────────────────────────────────────────────────────────────
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun TideTopBar(
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     onTrashClick: () -> Unit,
     onSettingsClick: () -> Unit,
+    onThemesClick: (() -> Unit)? = null,
+    onFinanceClick: (() -> Unit)? = null,
+    onArchiveClick: (() -> Unit)? = null,
+    onContactsClick: (() -> Unit)? = null,
+    onProfileClick: (() -> Unit)? = null,
+    onAiCleanupClick: (() -> Unit)? = null,
+    aiCleanupCount: Int = 0,
+    unreadCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
-    val appearance = com.ripple.chat.theme.LocalBromeAppearance.current
-    val hintText = appearance.searchHintText.ifBlank { stringResource(R.string.search_messages) }
+    val context = LocalContext.current
+    val appearance = LocalBromeAppearance.current
+    val hintText = appearance.searchHintText.ifBlank { "Search words, ₹500, unread, from..." }
+    val userProfileState by com.ripple.chat.data.UserProfileManager.getProfileFlow(context).collectAsState()
+    val userProfile = userProfileState ?: com.ripple.chat.data.UserProfile()
+    var isSearchExpanded by remember { mutableStateOf(false) }
+    val showSearchBar = isSearchExpanded || searchQuery.isNotEmpty()
+    var showProfileSheet by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(52.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Search Pill (52dp high, follows corner settings)
-        Surface(
-            shape = RoundedCornerShape(appearance.cornerRadius.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Expressive Top App Bar ("BROME MESSAGES / Inbox" + Search Squircle & Profile Circle)
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight()
+                .fillMaxWidth()
+                .padding(start = 6.dp, end = 2.dp, top = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Bottom
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "BROME MESSAGES",
+                    fontFamily = FigtreeFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp,
+                    letterSpacing = 2.sp,
+                    color = MaterialTheme.colorScheme.primary
                 )
-                Spacer(modifier = Modifier.width(10.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (searchQuery.isEmpty()) {
-                        Text(
-                            text = hintText,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontFamily = FigtreeFontFamily,
-                            fontSize = 15.sp
+                Text(
+                    text = "Inbox",
+                    fontFamily = BricolageFontFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 44.sp,
+                    lineHeight = 50.sp,
+                    letterSpacing = (-1).sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(bottom = 4.dp)
+            ) {
+                val searchSource = remember { MutableInteractionSource() }
+                Surface(
+                    onClick = {
+                        if (showSearchBar && searchQuery.isNotEmpty()) {
+                            onSearchChange("")
+                        }
+                        isSearchExpanded = !isSearchExpanded
+                    },
+                    interactionSource = searchSource,
+                    shape = rememberPressedCornerShape(searchSource, rest = 18.dp, pressed = 24.dp),
+                    color = if (showSearchBar) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.size(48.dp).pressScale()
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (showSearchBar) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = "Search",
+                            tint = if (showSearchBar) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .expressiveIconBounce(trigger = showSearchBar)
                         )
                     }
-                    BasicTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchChange,
-                        singleLine = true,
-                        textStyle = LocalTextStyle.current.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontFamily = FigtreeFontFamily,
-                            fontSize = 15.sp
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
-                if (searchQuery.isNotEmpty()) {
+
+                if (onAiCleanupClick != null) {
+                    val aiSource = remember { MutableInteractionSource() }
+                    Surface(
+                        onClick = onAiCleanupClick,
+                        interactionSource = aiSource,
+                        shape = rememberPressedCornerShape(aiSource, rest = 18.dp, pressed = 24.dp),
+                        color = if (aiCleanupCount > 0) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.size(48.dp).pressScale()
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = "AI Search & Cleanup",
+                                tint = if (aiCleanupCount > 0) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .size(21.dp)
+                                    .expressiveIconPulse(enabled = aiCleanupCount > 0, durationMs = 2000)
+                            )
+                            if (aiCleanupCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 8.dp, end = 8.dp)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                        .pressScale()
+                        .combinedClickable(
+                            onClick = { showProfileSheet = true },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onTrashClick()
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val profileIcon = userProfileIconForKey(userProfile.avatarIconKey)
+                    when {
+                        !userProfile.avatarPhotoPath.isNullOrBlank() -> {
+                            coil.compose.AsyncImage(
+                                model = userProfile.avatarPhotoPath,
+                                contentDescription = userProfile.displayName,
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        profileIcon != null -> {
+                            Icon(
+                                imageVector = profileIcon,
+                                contentDescription = userProfile.displayName,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = userProfile.initials,
+                                fontFamily = BricolageFontFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collapsible Expressive Search Pill
+        AnimatedVisibility(
+            visible = showSearchBar,
+            enter = expandVertically(animationSpec = ExpressiveMotion.defaultSpatial()) + fadeIn(),
+            exit = shrinkVertically(animationSpec = ExpressiveMotion.defaultSpatial()) + fadeOut()
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = hintText,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                fontFamily = FigtreeFontFamily,
+                                fontSize = 14.sp
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchChange,
+                            singleLine = true,
+                            textStyle = LocalTextStyle.current.copy(
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontFamily = FigtreeFontFamily,
+                                fontSize = 14.sp
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     Icon(
                         Icons.Rounded.Close,
                         contentDescription = stringResource(R.string.clear),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
-                            .size(18.dp)
-                            .clickable { onSearchChange("") }
+                            .size(20.dp)
+                            .clickable {
+                                onSearchChange("")
+                                isSearchExpanded = false
+                            }
                     )
                 }
             }
         }
+    }
 
-        // Trash Button (52dp, follows corner settings)
-        Surface(
-            onClick = onTrashClick,
-            shape = RoundedCornerShape(appearance.cornerRadius.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.size(52.dp).pressScale()
+    if (showProfileSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showProfileSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp)
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    Icons.Rounded.Delete,
-                    contentDescription = stringResource(R.string.trash_title),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
+            val menuItems = buildList {
+                if (onArchiveClick != null) {
+                    add(Triple(Icons.Rounded.Archive, "Archived Messages", onArchiveClick))
+                }
+                if (onContactsClick != null) {
+                    add(Triple(Icons.Rounded.Contacts, "Contacts Directory", onContactsClick))
+                }
+                add(Triple(Icons.Rounded.DeleteOutline, "Recycle Bin / Trash", onTrashClick))
+                if (onFinanceClick != null) {
+                    add(Triple(Icons.Rounded.AccountBalanceWallet, "Finance Ledger", onFinanceClick))
+                }
+                if (onProfileClick != null) {
+                    add(Triple(Icons.Rounded.Person, "My Profile", onProfileClick))
+                }
+                add(Triple(Icons.Rounded.Tune, "Settings & Appearance", onSettingsClick))
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val sheetIcon = userProfileIconForKey(userProfile.avatarIconKey)
+                        when {
+                            !userProfile.avatarPhotoPath.isNullOrBlank() -> {
+                                coil.compose.AsyncImage(
+                                    model = userProfile.avatarPhotoPath,
+                                    contentDescription = userProfile.displayName,
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            sheetIcon != null -> {
+                                Icon(
+                                    imageVector = sheetIcon,
+                                    contentDescription = userProfile.displayName,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            else -> {
+                                Text(
+                                    text = userProfile.initials,
+                                    fontFamily = BricolageFontFamily,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 18.sp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
+                        }
+                    }
+                    Column {
+                        Text(
+                            text = userProfile.displayName,
+                            fontFamily = BricolageFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 20.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = userProfile.profileLink.ifBlank { userProfile.phoneOrBio.ifBlank { "Quick navigation & mailbox tools" } },
+                            fontFamily = FigtreeFontFamily,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    menuItems.forEachIndexed { idx, (icon, label, action) ->
+                        Surface(
+                            onClick = {
+                                showProfileSheet = false
+                                action()
+                            },
+                            shape = expressiveGroupedShape(idx, menuItems.size, outerRadius = 24.dp, innerRadius = 8.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth().pressScale(scaleFactor = 0.98f)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Text(
+                                    text = label,
+                                    fontFamily = FigtreeFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 1A. SHARED M3 EXPRESSIVE SCREEN HEADER FOR SECONDARY SCREENS
+// ─────────────────────────────────────────────────────────────────────────────
+@Composable
+fun ExpressiveScreenHeader(
+    eyebrow: String,
+    title: String,
+    onBack: (() -> Unit)? = null,
+    subtitle: String? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (onBack != null) {
+            BromeHeaderIconButton(
+                onClick = onBack,
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = stringResource(R.string.back)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = eyebrow.uppercase(),
+                fontFamily = FigtreeFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp,
+                letterSpacing = 1.8.sp,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = title,
+                fontFamily = BricolageFontFamily,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 34.sp,
+                lineHeight = 40.sp,
+                letterSpacing = (-0.8).sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontFamily = FigtreeFontFamily,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
-
-        // Settings Button (52dp, follows corner settings)
-        Surface(
-            onClick = onSettingsClick,
-            shape = RoundedCornerShape(appearance.cornerRadius.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            modifier = Modifier.size(52.dp).pressScale()
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    Icons.Rounded.Settings,
-                    contentDescription = stringResource(R.string.settings_title),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = actions
+        )
     }
 }
 
@@ -243,7 +598,7 @@ fun TideSelectionTopBar(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 2. CATEGORIES 2x2 GRID + SHOW MORE
+// 2. EXPRESSIVE CATEGORY PILL CHIPS (MATCHING MOCKUP #category-pills)
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun TideCategoryGrid(
@@ -251,16 +606,12 @@ fun TideCategoryGrid(
     selectedCategoryKey: String?,
     onCategoryClick: (String?) -> Unit,
     dimmed: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
     modifier: Modifier = Modifier
 ) {
-    val dark = isSystemInDarkTheme()
-    val appearance = com.ripple.chat.theme.LocalBromeAppearance.current
     val themeConfig = com.ripple.chat.theme.LocalThemeConfig.current
-    var isExpanded by remember { mutableStateOf(false) }
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (isExpanded) 180f else 0f,
-        label = "chevronRotation"
-    )
+    val appearance = com.ripple.chat.theme.LocalBromeAppearance.current
+    val isDark = LocalIsDarkTheme.current
 
     val categoryOrder = themeConfig?.categoryOrder ?: com.ripple.chat.data.ThemeSettings.DEFAULT_CATEGORY_ORDER
     val enabledKeys = themeConfig?.enabledCategories ?: com.ripple.chat.data.ThemeSettings.DEFAULT_CATEGORIES
@@ -268,257 +619,197 @@ fun TideCategoryGrid(
         themeConfig?.customCategories?.associateBy { it.id } ?: emptyMap()
     }
 
-    // Preserve the user's arranged category order and filter by enabled categories
     val filteredCategories = remember(categoryOrder, enabledKeys) {
-        categoryOrder.filter { enabledKeys.contains(it) }
+        categoryOrder.filter { enabledKeys.contains(it) && it != "UNREAD" }
     }
 
-    val cols = appearance.categoryGridColumns.coerceIn(2, 4)
-    val rowsCount = appearance.categoryGridRows.coerceIn(1, 3)
-    val initialLimit = cols * rowsCount
+    val allChipCount = counts["ALL"] ?: (counts["UNREAD"] ?: 0)
+    val inactiveBadgeBg = if (isDark) ChipMutedBgDark else MaterialTheme.colorScheme.surfaceContainerHighest
 
-    val visibleCategories = if (isExpanded) filteredCategories else filteredCategories.take(initialLimit)
-    val rows = visibleCategories.chunked(cols)
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .graphicsLayer { alpha = if (dimmed) 0.4f else 1f }
-            .animateContentSize()
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.categories_header),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            if (filteredCategories.size > initialLimit) {
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(enabled = !dimmed) { isExpanded = !isExpanded }
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (isExpanded) stringResource(R.string.show_less) else stringResource(R.string.show_more),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontFamily = FigtreeFontFamily
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        Icons.Rounded.ExpandMore,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp).rotate(chevronRotation)
-                    )
-                }
+    val useGridLayout = appearance.categoryGridRows > 2 || appearance.categoryGridColumns > 2
+    if (useGridLayout) {
+        val cols = appearance.categoryGridColumns.coerceIn(2, 4)
+        val chipEntries: List<Pair<String?, Pair<String, Int>>> = buildList {
+            add(null to ("All" to allChipCount))
+            filteredCategories.forEach { catKey ->
+                val customCat = customCatsMap[catKey]
+                add(catKey to ((customCat?.name ?: AppStrings.categoryName(catKey)) to (counts[catKey] ?: 0)))
             }
         }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            rows.forEachIndexed { rowIndex, rowCats ->
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(contentPadding)
+                .graphicsLayer { alpha = if (dimmed) 0.4f else 1f },
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            chipEntries.take(cols * appearance.categoryGridRows).chunked(cols).forEach { rowEntries ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    rowCats.forEachIndexed { colIndex, catKey ->
-                        val globalIndex = rowIndex * cols + colIndex
-                        val isSelected = selectedCategoryKey == catKey
-                        val customCat = customCatsMap[catKey]
-                        val customCatColor = themeConfig?.categoryColors?.get(catKey) ?: customCat?.color
-                        val customIcon = customCat?.let { com.ripple.chat.theme.CategoryIcons.getIcon(it.iconName) }
-
-                        val catQuad = BromeCategoryColors.getColorsForCategory(
-                            categoryKey = catKey,
-                            isDark = dark,
-                            customColorInt = customCatColor,
-                            customIcon = customIcon
-                        )
-                        val newCount = counts[catKey] ?: 0
-
-                        val catName = when {
-                            customCat != null -> customCat.name
-                            else -> AppStrings.categoryName(catKey)
-                        }
-
-                        val cardShape = rememberTideCornerShape(
-                            index = globalIndex,
-                            baseRadius = (appearance.cornerRadius * 0.8f).coerceAtLeast(12f).dp,
-                            sharpRadius = ((appearance.cornerRadius * 0.8f) * 0.33f).coerceAtMost(10f).dp,
-                            keepOneSharp = appearance.keepOneSharpCorner
-                        )
-
-                        val cardHeight = when (cols) {
-                            4 -> 72.dp
-                            3 -> 62.dp
-                            else -> 68.dp
-                        }
-
+                    rowEntries.forEach { (catKey, pair) ->
+                        val (catName, cnt) = pair
+                        val isSelected = if (catKey == null) selectedCategoryKey == null else selectedCategoryKey == catKey
                         Surface(
                             onClick = {
                                 if (!dimmed) {
-                                    if (isExpanded) isExpanded = false
-                                    onCategoryClick(if (isSelected) null else catKey)
+                                    if (catKey == null) onCategoryClick(null)
+                                    else onCategoryClick(if (isSelected) null else catKey)
                                 }
                             },
-                            shape = cardShape,
-                            color = catQuad.container,
-                            border = if (isSelected) androidx.compose.foundation.BorderStroke(2.5.dp, catQuad.accent) else null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(cardHeight)
-                                .then(if (!dimmed) Modifier.pressScale() else Modifier)
+                            shape = CircleShape,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.weight(1f).height(38.dp).then(if (!dimmed) Modifier.pressScale() else Modifier)
                         ) {
-                            if (cols == 4) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 4.dp, vertical = 6.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(catQuad.shape)
-                                            .background(catQuad.accent),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = catQuad.icon,
-                                            contentDescription = null,
-                                            tint = catQuad.onAccent,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(3.dp))
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = catName,
+                                    fontFamily = FigtreeFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.secondary
+                                )
+                                if (cnt > 0) {
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = catName,
-                                        fontFamily = BricolageFontFamily,
+                                        text = cnt.toString(),
+                                        fontFamily = FigtreeFontFamily,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 11.sp,
-                                        color = catQuad.onContainer,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center
+                                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
                                     )
-                                    val countText = if (catKey == "UNREAD") "$newCount new" else "$newCount"
-                                    Text(
-                                        text = countText,
-                                        fontFamily = FigtreeFontFamily,
-                                        fontSize = 10.sp,
-                                        color = catQuad.onContainer.copy(alpha = 0.75f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                            } else if (cols == 3) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(catQuad.shape)
-                                            .background(catQuad.accent),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = catQuad.icon,
-                                            contentDescription = null,
-                                            tint = catQuad.onAccent,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = catName,
-                                            fontFamily = BricolageFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp,
-                                            color = catQuad.onContainer,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val countText = if (catKey == "UNREAD") "$newCount new" else "$newCount msgs"
-                                        Text(
-                                            text = countText,
-                                            fontFamily = FigtreeFontFamily,
-                                            fontSize = 10.sp,
-                                            color = catQuad.onContainer.copy(alpha = 0.75f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            } else {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(catQuad.shape)
-                                            .background(catQuad.accent),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = catQuad.icon,
-                                            contentDescription = null,
-                                            tint = catQuad.onAccent,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = catName,
-                                            fontFamily = BricolageFontFamily,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            color = catQuad.onContainer,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        val countText = if (catKey == "UNREAD") {
-                                            "$newCount new"
-                                        } else {
-                                            if (newCount == 1) "1 message" else "$newCount messages"
-                                        }
-                                        Text(
-                                            text = countText,
-                                            fontFamily = FigtreeFontFamily,
-                                            fontSize = 12.sp,
-                                            color = catQuad.onContainer.copy(alpha = 0.75f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
                                 }
                             }
                         }
                     }
-                    if (rowCats.size < cols) {
-                        repeat(cols - rowCats.size) {
-                            Spacer(modifier = Modifier.weight(1f))
+                    repeat(cols - rowEntries.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    LazyRow(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = if (dimmed) 0.4f else 1f },
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // "All" pill chip
+        item(key = "ALL") {
+            val isAllSelected = selectedCategoryKey == null
+            Surface(
+                onClick = { if (!dimmed) onCategoryClick(null) },
+                shape = CircleShape,
+                color = if (isAllSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                shadowElevation = if (isAllSelected) 2.dp else 0.dp,
+                modifier = Modifier
+                    .height(40.dp)
+                    .then(if (!dimmed) Modifier.pressScale() else Modifier)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "All",
+                        fontFamily = FigtreeFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = if (isAllSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.secondary
+                    )
+                    if (allChipCount > 0) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isAllSelected) MaterialTheme.colorScheme.onPrimary else inactiveBadgeBg,
+                            modifier = Modifier.height(22.dp).defaultMinSize(minWidth = 22.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = allChipCount.toString(),
+                                    fontFamily = FigtreeFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = if (isAllSelected) {
+                                        if (isDark) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+                                    } else MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        items(filteredCategories, key = { it }) { catKey ->
+            val isSelected = selectedCategoryKey == catKey
+            val customCat = customCatsMap[catKey]
+            val count = counts[catKey] ?: 0
+            val catName = customCat?.name ?: AppStrings.categoryName(catKey)
+
+            Surface(
+                onClick = {
+                    if (!dimmed) {
+                        onCategoryClick(if (isSelected) null else catKey)
+                    }
+                },
+                shape = CircleShape,
+                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                shadowElevation = if (isSelected) 2.dp else 0.dp,
+                modifier = Modifier
+                    .height(40.dp)
+                    .then(if (!dimmed) Modifier.pressScale() else Modifier)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = catName,
+                        fontFamily = FigtreeFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+
+                    if (count > 0) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary else inactiveBadgeBg,
+                            modifier = Modifier.height(22.dp).defaultMinSize(minWidth = 22.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = count.toString(),
+                                    fontFamily = FigtreeFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = if (isSelected) {
+                                        if (isDark) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.primary
+                                    } else MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
                 }
@@ -528,7 +819,7 @@ fun TideCategoryGrid(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 3. MESSAGE CARD (84dp Min Height, Sharp Corner Rotation & Selection Mode)
+// 3. MESSAGE CARD (MATCHING MOCKUP M3 EXPRESSIVE SEGMENTED GROUP ROW)
 // ─────────────────────────────────────────────────────────────────────────────
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -539,133 +830,272 @@ fun TideMessageRow(
     isSelected: Boolean = false,
     isStarred: Boolean = false,
     isUnreadTab: Boolean = false,
+    draftText: String? = null,
+    hasScheduled: Boolean = false,
+    isMuted: Boolean = false,
+    itemShape: Shape = RoundedCornerShape(26.dp),
+    isActionsRevealed: Boolean = false,
+    onToggleRevealActions: (Boolean) -> Unit = {},
+    onAvatarClick: (() -> Unit)? = null,
+    onAvatarLongClick: (() -> Unit)? = null,
+    onQuickArchive: (() -> Unit)? = null,
+    onQuickStar: (() -> Unit)? = null,
+    onQuickDelete: (() -> Unit)? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val dark = isSystemInDarkTheme()
+    val appearance = LocalBromeAppearance.current
+    val effectiveRowShape = if (appearance.keepOneSharpCorner) {
+        getTideCornerShape(index, baseRadius = appearance.cornerRadius.coerceIn(14f, 32f).dp, keepOneSharp = true)
+    } else {
+        itemShape
+    }
     val isUnread = !thread.read
     val displayName = thread.contactName ?: thread.address
     val bodyText = thread.body
 
-    val themeConfig = com.ripple.chat.theme.LocalThemeConfig.current
-    val customCatColor = themeConfig?.categoryColors?.get(when (thread.category) {
-        SmsCategory.PROMOTIONAL -> "PROMOTIONS"
-        else -> thread.category.name
-    })
-    val catQuad = BromeCategoryColors.getColors(thread.category, dark, customCatColor)
-    val cardShape = rememberTideCornerShape(index = index)
-
-    // OTP detection
-    val otpCode = remember(bodyText, thread.category) {
-        if (thread.category == SmsCategory.OTP || bodyText.contains("OTP", ignoreCase = true)) {
-            Regex("\\b\\d{4,8}\\b").find(bodyText)?.value
-        } else null
-    }
-
-    // Transaction amount
-    val (amountText, isDebit) = remember(bodyText) {
-        val lower = bodyText.lowercase()
-        val hasDebit = lower.contains("debit") || lower.contains("deducted") || lower.contains("sent") || lower.contains("paid")
-        val hasCredit = lower.contains("credit") || lower.contains("received") || lower.contains("deposited")
-        if (hasDebit || hasCredit) {
-            val amount = extractAmount(lower)
-            if (amount > 0) {
-                Pair("${if (hasCredit) "+" else "−"}₹${formatAmountCompact(amount)}", hasDebit)
-            } else Pair(null, null)
-        } else Pair(null, null)
-    }
-
-    var isCopied by remember { mutableStateOf(false) }
-    LaunchedEffect(isCopied) {
-        if (isCopied) {
-            delay(1200)
-            isCopied = false
+    val avatarShape = remember(index) {
+        when (index % 4) {
+            0 -> CircleShape
+            1 -> RoundedCornerShape(18.dp)
+            2 -> ExpressiveDiagonalLeafShape
+            else -> ExpressiveOrganicEggShape
         }
     }
 
-    val cardBg = when {
-        isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-        isUnread -> MaterialTheme.colorScheme.surfaceContainerHigh
-        else -> MaterialTheme.colorScheme.surfaceContainer
+    val (avatarBg, avatarFg) = when (index % 4) {
+        0 -> Pair(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+        1 -> Pair(MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
+        2 -> Pair(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+        else -> Pair(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
     }
 
-    Surface(
-        shape = cardShape,
-        color = cardBg,
-        border = if (isSelected) androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 84.dp)
-            .pressScale()
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onLongClick()
-                }
-            )
-            .semantics {
-                this.contentDescription = "Message from $displayName"
-                this.customActions = listOf(
-                    CustomAccessibilityAction("Select") { onLongClick(); true }
-                )
-            }
+    val isVerifiedSender = thread.category in setOf(
+        SmsCategory.FINANCE,
+        SmsCategory.OTP,
+        SmsCategory.PROMOTIONAL,
+        SmsCategory.SHOPPING,
+        SmsCategory.TICKETS
+    )
+
+    val cardBgTarget = when {
+        isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        else -> MaterialTheme.colorScheme.surfaceContainer
+    }
+    val cardBg by animateColorAsState(
+        targetValue = cardBgTarget,
+        animationSpec = ExpressiveMotion.defaultEffects(),
+        label = "rowContainer"
+    )
+
+    val cardBorder = if (isSelected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
+    val hasQuickTray = onQuickArchive != null || onQuickStar != null || onQuickDelete != null
+    val showTray = isActionsRevealed && !isSelected && hasQuickTray
+    val slideOffsetDp by animateDpAsState(
+        targetValue = if (showTray) (-156).dp else 0.dp,
+        animationSpec = ExpressiveMotion.defaultSpatial(),
+        label = "rowRevealSlide"
+    )
+    val density = LocalDensity.current
+    val slideOffsetPx = with(density) { slideOffsetDp.toPx().roundToInt() }
+
+    Box(
+        modifier = modifier.fillMaxWidth()
     ) {
-        Row(
+        if (hasQuickTray && (showTray || slideOffsetDp < (-4).dp)) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onQuickArchive != null) {
+                    Surface(
+                        onClick = {
+                            onToggleRevealActions(false)
+                            onQuickArchive()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier.size(44.dp).pressScale()
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Archive,
+                                contentDescription = "Archive",
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(20.dp).expressiveIconBounce(trigger = showTray)
+                            )
+                        }
+                    }
+                }
+                if (onQuickStar != null) {
+                    Surface(
+                        onClick = {
+                            onToggleRevealActions(false)
+                            onQuickStar()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(44.dp).pressScale()
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isStarred) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                contentDescription = if (isStarred) "Unstar" else "Star",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(20.dp).expressiveIconBounce(trigger = showTray)
+                            )
+                        }
+                    }
+                }
+                if (onQuickDelete != null) {
+                    Surface(
+                        onClick = {
+                            onToggleRevealActions(false)
+                            onQuickDelete()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.size(44.dp).pressScale()
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Delete",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(20.dp).expressiveIconBounce(trigger = showTray)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Surface(
+            shape = effectiveRowShape,
+            color = cardBg,
+            border = cardBorder,
+            shadowElevation = 0.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .heightIn(min = 80.dp)
+                .offset { IntOffset(slideOffsetPx, 0) }
+                .pressScale()
+                .combinedClickable(
+                    onClick = {
+                        if (isActionsRevealed) onToggleRevealActions(false)
+                        else onClick()
+                    },
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (hasQuickTray && !isSelected) {
+                            onToggleRevealActions(!isActionsRevealed)
+                        } else {
+                            onLongClick()
+                        }
+                    }
+                )
+                .semantics {
+                    this.contentDescription = "Message from $displayName"
+                    this.customActions = listOf(
+                        CustomAccessibilityAction("Select") { onLongClick(); true }
+                    )
+                }
         ) {
-            // 48dp Avatar / Selected Check Morph
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(if (isSelected) Cookie8Shape else if (thread.category == SmsCategory.PERSONAL) Flower5Shape else catQuad.shape)
-                    .background(if (isSelected) MaterialTheme.colorScheme.primary else if (thread.category == SmsCategory.PERSONAL) MaterialTheme.colorScheme.primary else catQuad.accent),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isSelected) {
-                    Icon(
-                        Icons.Rounded.Check,
-                        contentDescription = "Selected",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                } else if (!thread.contactPhotoUri.isNullOrBlank()) {
-                    coil.compose.AsyncImage(
-                        model = thread.contactPhotoUri,
-                        contentDescription = displayName,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
-                    )
-                } else {
-                    if (thread.category == SmsCategory.PERSONAL) {
-                        Text(
-                            text = displayName.trim().firstOrNull()?.uppercase() ?: "?",
-                            fontFamily = BricolageFontFamily,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp,
-                            color = MaterialTheme.colorScheme.onPrimary
+                // 52dp Expressive Shape Avatar: Single Tap -> Profile Card, Long Press -> Multi-Select
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .combinedClickable(
+                            onClick = {
+                                if (isActionsRevealed) {
+                                    onToggleRevealActions(false)
+                                } else if (onAvatarClick != null && !isSelected) {
+                                    onAvatarClick()
+                                } else {
+                                    onClick()
+                                }
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                if (onAvatarLongClick != null) onAvatarLongClick() else onLongClick()
+                            }
                         )
-                    } else {
+                ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(avatarShape)
+                        .background(if (isSelected) MaterialTheme.colorScheme.primary else avatarBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSelected) {
                         Icon(
-                            imageVector = catQuad.icon,
-                            contentDescription = null,
-                            tint = catQuad.onAccent,
+                            Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(22.dp)
                         )
+                    } else if (!thread.contactPhotoUri.isNullOrBlank()) {
+                        coil.compose.AsyncImage(
+                            model = thread.contactPhotoUri,
+                            contentDescription = displayName,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                        )
+                    } else {
+                        val initial = remember(displayName) {
+                            displayName.trim()
+                                .firstOrNull { it.isLetterOrDigit() }
+                                ?.uppercase()
+                                ?: "?"
+                        }
+                        Text(
+                            text = initial,
+                            fontFamily = BricolageFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 20.sp,
+                            color = avatarFg
+                        )
+                    }
+                }
+
+                if (isStarred && !isSelected) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 2.dp, y = 2.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.PushPin,
+                                contentDescription = "Pinned",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(11.dp).rotate(45f)
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(14.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                // Line 1: Sender + Category Tag Pill + Time + Star/Accent Dot
+                // Row 1: Sender Name + Verified check + Timestamp
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -673,228 +1103,137 @@ fun TideMessageRow(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f).padding(end = 6.dp)
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                     ) {
                         Text(
                             text = displayName,
                             fontFamily = BricolageFontFamily,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.ExtraBold,
                             fontSize = 16.sp,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        // Explicit UNREAD text pill if in UNREAD tab or unread message
-                        if (isUnreadTab || isUnread) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.height(20.dp)
+                        if (isVerifiedSender) {
+                            val isDarkRow = LocalIsDarkTheme.current
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isDarkRow) VerifiedGreen else VerifiedGreenLight),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = "UNREAD",
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Verified sender",
+                                    tint = if (isDarkRow) OnVerifiedGreen else OnVerifiedGreenLight,
+                                    modifier = Modifier.size(11.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.width(4.dp))
                         }
-
-                        // Respective category context tag pill (e.g. TRANSACTION, TICKETS, etc.)
-                        val contextCatLabel = when (thread.category) {
-                            SmsCategory.FINANCE -> "TRANSACTION"
-                            SmsCategory.PROMOTIONAL -> "PROMO"
-                            else -> thread.category.name
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = catQuad.container,
-                            modifier = Modifier.height(20.dp)
-                        ) {
-                            Text(
-                                text = contextCatLabel.take(7).uppercase(),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = catQuad.onContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        if (isMuted) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsOff,
+                                contentDescription = "Muted",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (hasScheduled) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                modifier = Modifier.height(20.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Schedule,
+                                        contentDescription = "Scheduled",
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = "Scheduled",
+                                        fontFamily = FigtreeFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                }
+                            }
+                        }
                         Text(
                             text = formatTime(thread.date),
                             fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
                             fontFamily = FigtreeFontFamily,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-
-                        if (isStarred) {
-                            Icon(
-                                Icons.Rounded.Star,
-                                contentDescription = "Starred",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(catQuad.accent)
-                            )
-                        }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
 
-                // Line 2: Message preview / OTP code / Amount
+                // Row 2: Clean single-line preview + Unread count badge
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (otpCode != null) {
-                        val formattedCode = otpCode.chunked(3).joinToString(" ")
-                        Text(
-                            text = formattedCode,
-                            fontFamily = BricolageFontFamily,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 20.sp,
-                            letterSpacing = 1.5.sp,
-                            color = catQuad.onContainer
-                        )
+                    val isOutgoing = thread.lastMessageIsFromMe || thread.type != Telephony.Sms.MESSAGE_TYPE_INBOX
+                    val hasDraft = !draftText.isNullOrBlank()
+                    val displayPreview = when {
+                        hasDraft -> "Draft: $draftText"
+                        isOutgoing -> "You: $bodyText"
+                        else -> bodyText
+                    }
 
+                    Text(
+                        text = displayPreview,
+                        fontFamily = FigtreeFontFamily,
+                        fontWeight = if (isUnread || hasDraft) FontWeight.Medium else FontWeight.Normal,
+                        fontSize = 14.sp,
+                        color = when {
+                            hasDraft -> MaterialTheme.colorScheme.primary
+                            isUnread -> MaterialTheme.colorScheme.onSurface
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    if (isUnread) {
+                        Spacer(modifier = Modifier.width(10.dp))
+                        val countText = if (thread.unreadCount > 99) "99+" else if (thread.unreadCount > 0) "${thread.unreadCount}" else "1"
                         Surface(
-                            onClick = {
-                                copyToClipboard(context, otpCode)
-                                isCopied = true
-                            },
-                            shape = CircleShape,
+                            shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.height(28.dp)
+                            modifier = Modifier.height(24.dp).defaultMinSize(minWidth = 24.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (isCopied) "Copied" else "Copy",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                            }
-                        }
-                    } else {
-                        val isOutgoing = thread.lastMessageIsFromMe || thread.type != Telephony.Sms.MESSAGE_TYPE_INBOX
-                        val displayPreview = if (isOutgoing) "You: $bodyText" else bodyText
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (isOutgoing) {
-                                when (thread.deliveryStatus) {
-                                    MessageDeliveryStatus.PENDING -> {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Schedule,
-                                            contentDescription = "Pending",
-                                            tint = MaterialTheme.colorScheme.outline,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                    }
-                                    MessageDeliveryStatus.SENT -> {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = "Sent",
-                                            tint = MaterialTheme.colorScheme.outline,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                    }
-                                    MessageDeliveryStatus.DELIVERED -> {
-                                        Box(
-                                            modifier = Modifier.size(18.dp),
-                                            contentAlignment = Alignment.CenterStart
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                            Icon(
-                                                imageVector = Icons.Rounded.Check,
-                                                contentDescription = "Delivered",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(12.dp).offset(x = 4.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                    }
-                                    MessageDeliveryStatus.FAILED -> {
-                                        Icon(
-                                            imageVector = Icons.Rounded.ErrorOutline,
-                                            contentDescription = "Failed",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                    }
-                                }
-                            }
-                            Text(
-                                text = displayPreview,
-                                fontFamily = FigtreeFontFamily,
-                                fontSize = 14.sp,
-                                color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        if (amountText != null) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = amountText,
-                                fontFamily = BricolageFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
-                                color = if (isDebit == false) catQuad.accent else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
-                        if (isUnread) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            val countText = if (thread.unreadCount > 99) "99+" else if (thread.unreadCount > 0) "${thread.unreadCount}" else "1"
                             Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.padding(horizontal = 7.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
                                     text = countText,
                                     color = MaterialTheme.colorScheme.onPrimary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontFamily = FigtreeFontFamily,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
                                 )
                             }
                         }
@@ -902,6 +1241,7 @@ fun TideMessageRow(
                 }
             }
         }
+    }
     }
 }
 
@@ -988,14 +1328,14 @@ fun DeleteConfirmationDialog(
                 imageVector = Icons.Rounded.Delete,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.error,
-                modifier = Modifier.size(28.dp)
+                modifier = Modifier.size(32.dp)
             )
         },
         title = {
             Text(
                 text = "Delete $count conversations?",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
         },
@@ -1013,7 +1353,8 @@ fun DeleteConfirmationDialog(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError
                 ),
-                shape = CircleShape
+                shape = CircleShape,
+                modifier = Modifier.heightIn(min = 48.dp).pressScale()
             ) {
                 Text(
                     text = "Delete",
@@ -1022,10 +1363,10 @@ fun DeleteConfirmationDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(
                     text = "Cancel",
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold
                 )
             }
         },
@@ -1201,45 +1542,68 @@ fun TideUndoSnackbar(
     onUndo: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val appearance = LocalBromeAppearance.current
+    val corner = appearance.cornerRadius.coerceIn(14f, 28f).dp
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.inverseSurface,
-        shadowElevation = 6.dp,
+        shape = RoundedCornerShape(corner),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        tonalElevation = 6.dp,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f)),
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .height(56.dp)
+            .padding(horizontal = 16.dp)
+            .height(58.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp),
+                .padding(start = 16.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            Icon(
+                imageVector = Icons.Rounded.History,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
             Text(
                 text = message,
-                color = MaterialTheme.colorScheme.inverseOnSurface,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontFamily = FigtreeFontFamily,
-                fontWeight = FontWeight.Medium,
-                fontSize = 14.sp
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
 
-            TextButton(onClick = onUndo) {
-                Text(
-                    text = "Undo",
-                    color = MaterialTheme.colorScheme.primary,
-                    fontFamily = FigtreeFontFamily,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
+            Surface(
+                onClick = onUndo,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.height(36.dp).pressScale()
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Undo",
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        fontFamily = FigtreeFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.sp
+                    )
+                }
             }
         }
     }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 6. SPAM STRIP
+// 6. SLEEK SPAM STRIP
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun TideSpamStrip(
@@ -1247,188 +1611,211 @@ fun TideSpamStrip(
     onReviewClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val dark = isSystemInDarkTheme()
-    val spamQuad = BromeCategoryColors.getColors(SmsCategory.SPAM, dark)
-
     Surface(
         shape = CircleShape,
-        color = spamQuad.container,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
         modifier = modifier
             .fillMaxWidth()
-            .height(56.dp)
+            .height(48.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp),
+                .padding(start = 10.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(Sunny12Shape)
-                        .background(spamQuad.accent),
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.errorContainer),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         Icons.Rounded.Shield,
                         contentDescription = null,
-                        tint = spamQuad.onAccent,
-                        modifier = Modifier.size(18.dp)
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
-                Spacer(modifier = Modifier.width(12.dp))
-                val reviewText = if (blockedCount == 1) {
-                    "1 spam message needs review"
-                } else {
-                    "$blockedCount spam messages need review"
-                }
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = reviewText,
+                    text = if (blockedCount == 1) "1 spam message filtered" else "$blockedCount spam messages filtered",
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     fontFamily = FigtreeFontFamily,
-                    color = spamQuad.onContainer
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
 
             Surface(
                 onClick = onReviewClick,
                 shape = CircleShape,
-                color = spamQuad.accent
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.height(34.dp).pressScale()
             ) {
-                Text(
-                    text = "Review",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FigtreeFontFamily,
-                    color = spamQuad.onAccent,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Review",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FigtreeFontFamily,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 14.dp)
+                    )
+                }
             }
         }
     }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 7. NAV PILL & COMPOSE FAB
+// 7. FLOATING PILL NAV BAR + SEPARATE SQUIRCLE COMPOSE FAB (MATCHING MOCKUP)
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
 fun TideFloatingNavAndFab(
     selectedIndex: Int,
     onTabSelected: (Int) -> Unit,
     onComposeClick: () -> Unit,
+    unreadCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
-    val appearance = com.ripple.chat.theme.LocalBromeAppearance.current
-    val themeConfig = com.ripple.chat.theme.LocalThemeConfig.current
-    val themeStrokeColor = if (themeConfig?.useDynamicColor == false && themeConfig.customSeedColor != 0) {
-        Color(themeConfig.customSeedColor)
-    } else {
-        MaterialTheme.colorScheme.primary
+    val appearance = LocalBromeAppearance.current
+    val navBarHeight = when (appearance.navPillHeight) {
+        com.ripple.chat.data.NavPillHeight.COMPACT -> 60.dp
+        com.ripple.chat.data.NavPillHeight.LARGE -> 80.dp
+        else -> 72.dp
     }
-    val navHeight = appearance.navPillHeightDp.dp
-    val fabSizeDp = appearance.fabSizeDp.dp
-    val fabCornerDp = (appearance.fabSizeDp * 0.36f).dp
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 24.dp)
-            .navigationBarsPadding(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+    val fabSize = when (appearance.fabSize) {
+        com.ripple.chat.data.FabSize.SMALL -> 60.dp
+        com.ripple.chat.data.FabSize.LARGE -> 80.dp
+        else -> 72.dp
+    }
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.BottomCenter
     ) {
-        // Floating Nav Pill (content-width, surfaceContainer)
-        Surface(
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.5.dp, themeStrokeColor.copy(alpha = 0.75f)),
-            shadowElevation = 8.dp,
-            modifier = Modifier.height(navHeight)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // Floating Pill Navigation Bar
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                tonalElevation = 4.dp,
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(navBarHeight)
             ) {
-                val navItems = listOf(
-                    Icons.Rounded.Message to stringResource(R.string.nav_messages),
-                    Icons.Rounded.Star to stringResource(R.string.nav_starred),
-                    Icons.Rounded.Contacts to stringResource(R.string.nav_contacts),
-                    Icons.Rounded.Archive to stringResource(R.string.nav_archive)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceAround
+                ) {
+                    val navItems = listOf(
+                        Icons.Rounded.ChatBubble to stringResource(R.string.nav_messages),
+                        Icons.Rounded.Contacts to "Contacts",
+                        Icons.Rounded.CreditCard to "Finance Ledger",
+                        Icons.Rounded.Star to stringResource(R.string.nav_starred),
+                        Icons.Rounded.Tune to stringResource(R.string.settings_title)
+                    )
 
-                val itemHeight = (navHeight - 12.dp).coerceAtLeast(32.dp)
-                val selectedIconSize = (itemHeight * 0.52f).coerceIn(16.dp, 24.dp)
-                val unselectedIconSize = (itemHeight * 0.46f).coerceIn(14.dp, 22.dp)
-
-                navItems.forEachIndexed { index, (icon, label) ->
-                    val isSelected = selectedIndex == index
-                    if (isSelected) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .size(width = itemHeight + 12.dp, height = itemHeight)
-                                .pressScale()
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(selectedIconSize)
-                                )
-                            }
+                    navItems.forEachIndexed { index, (icon, label) ->
+                        val isSelected = selectedIndex == index
+                        val indicator by animateColorAsState(
+                            targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                            animationSpec = ExpressiveMotion.defaultEffects(),
+                            label = "navIndicator"
+                        )
+                        val contentColor by animateColorAsState(
+                            targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.secondary,
+                            animationSpec = ExpressiveMotion.defaultEffects(),
+                            label = "navContent"
+                        )
+                        val iconAnimModifier = when (index) {
+                            1 -> Modifier
+                                .expressiveIconBounce(trigger = isSelected)
+                                .expressiveIconActiveWobble(isSelected, activeScale = 1.12f, activeRotation = -8f)
+                            3 -> Modifier
+                                .expressiveIconBounce(trigger = isSelected)
+                                .expressiveIconActiveWobble(isSelected, activeScale = 1.14f, activeRotation = 16f)
+                            4 -> Modifier
+                                .expressiveIconBounce(trigger = isSelected)
+                                .expressiveIconSpin(durationMs = 15000)
+                            else -> Modifier.expressiveIconBounce(trigger = isSelected)
                         }
-                    } else {
+
                         Box(
                             modifier = Modifier
-                                .size(itemHeight)
+                                .weight(1f)
+                                .height(48.dp)
                                 .clip(CircleShape)
-                                .clickable { onTabSelected(index) }
-                                .pressScale(),
+                                .background(indicator)
+                                .clickable(role = Role.Tab) { onTabSelected(index) }
+                                .pressScale(scaleFactor = 0.92f),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = icon,
                                 contentDescription = label,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(unselectedIconSize)
+                                tint = contentColor,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .then(iconAnimModifier)
                             )
+                            if (index == 0 && unreadCount > 0 && !isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 10.dp, end = 10.dp)
+                                        .size(8.dp)
+                                        .expressiveIconPulse(minScale = 0.8f, maxScale = 1.25f, durationMs = 1300)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
 
-        // Separate Compose FAB
-        val isPressedState = remember { MutableInteractionSource() }
-        val isPressed by isPressedState.collectIsPressedAsState()
-        val rotationAngle by animateFloatAsState(if (isPressed) 12f else 0f, label = "fabRotate")
-        val fabIconSize = (fabSizeDp * 0.40f).coerceIn(18.dp, 26.dp)
-
-        Surface(
-            onClick = onComposeClick,
-            shape = RoundedCornerShape(fabCornerDp),
-            color = MaterialTheme.colorScheme.tertiary,
-            shadowElevation = 8.dp,
-            modifier = Modifier
-                .size(fabSizeDp)
-                .pressScale(scaleFactor = 0.92f)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Rounded.Edit,
-                    contentDescription = stringResource(R.string.nav_compose),
-                    tint = MaterialTheme.colorScheme.onTertiary,
-                    modifier = Modifier
-                        .size(fabIconSize)
-                        .rotate(rotationAngle)
-                )
+            // Separate Expressive Squircle Compose FAB (Gold tertiary)
+            val fabSource = remember { MutableInteractionSource() }
+            var fabTapCount by remember { mutableIntStateOf(0) }
+            Surface(
+                onClick = {
+                    fabTapCount++
+                    onComposeClick()
+                },
+                interactionSource = fabSource,
+                shape = rememberPressedCornerShape(fabSource, rest = 26.dp, pressed = 20.dp),
+                color = MaterialTheme.colorScheme.tertiary,
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .size(fabSize)
+                    .pressScale(scaleFactor = 0.93f)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = stringResource(R.string.nav_compose),
+                        tint = MaterialTheme.colorScheme.onTertiary,
+                        modifier = Modifier
+                            .size(28.dp)
+                            .expressiveIconBounce(trigger = fabTapCount)
+                    )
+                }
             }
         }
     }
