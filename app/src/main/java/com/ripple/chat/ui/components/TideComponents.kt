@@ -8,9 +8,23 @@ import android.os.Build
 import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.compose.animation.*
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.ColorUtils
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -63,6 +77,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import kotlin.math.roundToInt
@@ -1684,6 +1699,8 @@ fun TideFloatingNavAndFab(
     modifier: Modifier = Modifier
 ) {
     val appearance = LocalBromeAppearance.current
+    val isDark = LocalIsDarkTheme.current
+    val density = LocalDensity.current
     val navBarHeight = when (appearance.navPillHeight) {
         com.ripple.chat.data.NavPillHeight.COMPACT -> 60.dp
         com.ripple.chat.data.NavPillHeight.LARGE -> 80.dp
@@ -1694,6 +1711,23 @@ fun TideFloatingNavAndFab(
         com.ripple.chat.data.FabSize.LARGE -> 80.dp
         else -> 72.dp
     }
+    val navItems = remember {
+        listOf(
+            Icons.Rounded.ChatBubble to R.string.nav_messages,
+            Icons.Rounded.Contacts to null,
+            Icons.Rounded.CreditCard to null,
+            Icons.Rounded.Star to R.string.nav_starred,
+            Icons.Rounded.Tune to R.string.settings_title
+        )
+    }
+    val navLabels = listOf(
+        stringResource(R.string.nav_messages),
+        "Contacts",
+        "Finance Ledger",
+        stringResource(R.string.nav_starred),
+        stringResource(R.string.settings_title)
+    )
+
     Box(
         modifier = modifier.fillMaxWidth(),
         contentAlignment = Alignment.BottomCenter
@@ -1706,115 +1740,451 @@ fun TideFloatingNavAndFab(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Floating Pill Navigation Bar
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                tonalElevation = 4.dp,
-                shadowElevation = 10.dp,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(navBarHeight)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceAround
-                ) {
-                    val navItems = listOf(
-                        Icons.Rounded.ChatBubble to stringResource(R.string.nav_messages),
-                        Icons.Rounded.Contacts to "Contacts",
-                        Icons.Rounded.CreditCard to "Finance Ledger",
-                        Icons.Rounded.Star to stringResource(R.string.nav_starred),
-                        Icons.Rounded.Tune to stringResource(R.string.settings_title)
-                    )
+            if (appearance.liquidGlassEnabled) {
+                // Floating Liquid Glass Pill Navigation Bar (ported from QWEA0/Liquid-Glass-Android)
+                val pillCornerDp = navBarHeight.value * 0.5f
+                var isDraggingTab by remember { mutableStateOf(false) }
+                var dragTabFraction by remember { mutableFloatStateOf(selectedIndex.toFloat()) }
+                var pillTouchPos by remember { mutableStateOf(Offset.Zero) }
+                var pillIsPressed by remember { mutableStateOf(false) }
+                val dropletPos = remember { Animatable(selectedIndex.toFloat()) }
+                val stretchPulse = remember { Animatable(0f) }
+                var currentStretchAmp by remember { mutableFloatStateOf(0f) }
 
-                    navItems.forEachIndexed { index, (icon, label) ->
-                        val isSelected = selectedIndex == index
-                        val indicator by animateColorAsState(
-                            targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                            animationSpec = ExpressiveMotion.defaultEffects(),
-                            label = "navIndicator"
-                        )
-                        val contentColor by animateColorAsState(
-                            targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.secondary,
-                            animationSpec = ExpressiveMotion.defaultEffects(),
-                            label = "navContent"
-                        )
-                        val iconAnimModifier = when (index) {
-                            1 -> Modifier
-                                .expressiveIconBounce(trigger = isSelected)
-                                .expressiveIconActiveWobble(isSelected, activeScale = 1.12f, activeRotation = -8f)
-                            3 -> Modifier
-                                .expressiveIconBounce(trigger = isSelected)
-                                .expressiveIconActiveWobble(isSelected, activeScale = 1.14f, activeRotation = 16f)
-                            4 -> Modifier
-                                .expressiveIconBounce(trigger = isSelected)
-                                .expressiveIconSpin(durationMs = 15000)
-                            else -> Modifier.expressiveIconBounce(trigger = isSelected)
+                LaunchedEffect(selectedIndex) {
+                    if (!isDraggingTab) {
+                        val dist = abs(selectedIndex - dropletPos.value)
+                        currentStretchAmp = (0.22f * min(1f, dist / 3f)).coerceIn(0f, 0.22f)
+                        launch {
+                            dropletPos.animateTo(
+                                targetValue = selectedIndex.toFloat(),
+                                animationSpec = spring(dampingRatio = 0.68f, stiffness = 340f)
+                            )
                         }
+                        if (dist > 0.05f) {
+                            stretchPulse.snapTo(0f)
+                            stretchPulse.animateTo(1f, animationSpec = tween(380))
+                            stretchPulse.snapTo(0f)
+                        }
+                    }
+                }
 
+                val dragScale by animateFloatAsState(
+                    targetValue = if (isDraggingTab) 1.06f else 1f,
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+                    label = "dropletDragScale"
+                )
+                val pressProgress by animateFloatAsState(
+                    targetValue = if (pillIsPressed || isDraggingTab) 1f else 0f,
+                    animationSpec = ExpressiveMotion.defaultEffects(),
+                    label = "pillPressProgress"
+                )
+                val pulseWave = sin(PI.toFloat() * min(stretchPulse.value * 1.15f, 1f))
+                val dropletScaleX = if (isDraggingTab) dragScale else 1f + currentStretchAmp * pulseWave
+                val dropletScaleY = if (isDraggingTab) dragScale else 1f - currentStretchAmp * 0.55f * pulseWave
+
+                val primaryColor = MaterialTheme.colorScheme.primary
+                val primaryContainerColor = MaterialTheme.colorScheme.primaryContainer
+                val richAccentTint = if (isDark) {
+                    Color(ColorUtils.blendARGB(primaryContainerColor.toArgb(), primaryColor.toArgb(), 0.48f))
+                } else {
+                    primaryColor
+                }
+                val pillTint = richAccentTint.copy(alpha = if (isDark) 0.24f else 0.16f)
+                val visualActiveIndex = if (isDraggingTab) {
+                    dragTabFraction.roundToInt().coerceIn(0, navItems.lastIndex)
+                } else {
+                    selectedIndex
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(navBarHeight)
+                        .shadow(elevation = 14.dp, shape = CircleShape, clip = false)
+                        .liquidGlassLensSurface(
+                            cornerRadiiDp = floatArrayOf(pillCornerDp, pillCornerDp, pillCornerDp, pillCornerDp),
+                            tintColor = pillTint,
+                            glassTint = richAccentTint.copy(alpha = if (isDark) 0.34f else 0.26f),
+                            adaptiveTint = false,
+                            blurRadiusDp = 20f,
+                            refractDp = 16f,
+                            dispersion = 0.06f,
+                            specStrength = 0.96f,
+                            dimAmount = if (isDark) 0.10f else 0.01f,
+                            satFactor = 1.32f,
+                            pressProgress = pressProgress,
+                            touchPosPx = pillTouchPos,
+                            touchAmp = if (pillIsPressed || isDraggingTab) 0.75f else 0f,
+                            isDark = isDark
+                        )
+                        .pointerInput(navItems.size) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull()
+                                    if (change != null) {
+                                        pillTouchPos = change.position
+                                        pillIsPressed = change.pressed
+                                    } else {
+                                        pillIsPressed = false
+                                    }
+                                }
+                            }
+                        }
+                ) {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 5.dp)
+                    ) {
+                        val tabCount = navItems.size
+                        val slotWidth = maxWidth / tabCount
+                        val slotWidthPx = with(density) { slotWidth.toPx() }.coerceAtLeast(1f)
+                        val padPx = with(density) { 5.dp.toPx() }
+                        val dropletHeight = (navBarHeight - 10.dp).coerceAtLeast(44.dp)
+                        val dropletCornerDp = dropletHeight.value * 0.5f
+                        val scope = rememberCoroutineScope()
+
+                        // Moving Liquid Glass Droplet Indicator behind icons (stronger wallpaper/seed accent tint)
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
+                                .align(Alignment.CenterStart)
+                                .offset {
+                                    val clamped = dropletPos.value.coerceIn(0f, (tabCount - 1).toFloat())
+                                    IntOffset(x = (clamped * slotWidthPx).roundToInt(), y = 0)
+                                }
+                                .width(slotWidth)
+                                .height(dropletHeight)
+                                .graphicsLayer {
+                                    scaleX = dropletScaleX
+                                    scaleY = dropletScaleY
+                                }
+                                .liquidGlassLensSurface(
+                                    cornerRadiiDp = floatArrayOf(dropletCornerDp, dropletCornerDp, dropletCornerDp, dropletCornerDp),
+                                    tintColor = Color.White.copy(alpha = if (isDark) 0.10f else 0.18f),
+                                    glassTint = richAccentTint.copy(alpha = if (isDark) 0.56f else 0.44f),
+                                    adaptiveTint = false,
+                                    blurRadiusDp = 12f,
+                                    refractDp = 18f,
+                                    dispersion = 0.065f,
+                                    specStrength = 0.98f,
+                                    dimAmount = if (isDark) 0.04f else 0.0f,
+                                    satFactor = 1.44f,
+                                    pressProgress = pressProgress,
+                                    touchPosPx = pillTouchPos,
+                                    touchAmp = if (pillIsPressed || isDraggingTab) 0.55f else 0f,
+                                    isDark = isDark
+                                )
                                 .clip(CircleShape)
-                                .background(indicator)
-                                .clickable(role = Role.Tab) { onTabSelected(index) }
-                                .pressScale(scaleFactor = 0.92f),
-                            contentAlignment = Alignment.Center
+                                .border(
+                                    width = 1.dp,
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = if (isDark) 0.52f else 0.85f),
+                                            Color.White.copy(alpha = if (isDark) 0.14f else 0.28f),
+                                            Color.White.copy(alpha = if (isDark) 0.34f else 0.55f)
+                                        )
+                                    ),
+                                    shape = CircleShape
+                                )
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(tabCount, slotWidthPx) {
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { startOffset ->
+                                            isDraggingTab = true
+                                            val initial = ((startOffset.x - padPx) / slotWidthPx)
+                                                .coerceIn(0f, (tabCount - 1).toFloat())
+                                            dragTabFraction = initial
+                                            scope.launch { dropletPos.snapTo(initial) }
+                                        },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            pillTouchPos = change.position
+                                            val next = (dragTabFraction + dragAmount / slotWidthPx)
+                                                .coerceIn(0f, (tabCount - 1).toFloat())
+                                            dragTabFraction = next
+                                            scope.launch { dropletPos.snapTo(next) }
+                                        },
+                                        onDragEnd = {
+                                            val target = dragTabFraction.roundToInt().coerceIn(0, tabCount - 1)
+                                            isDraggingTab = false
+                                            onTabSelected(target)
+                                            scope.launch {
+                                                dropletPos.animateTo(
+                                                    targetValue = target.toFloat(),
+                                                    animationSpec = spring(dampingRatio = 0.68f, stiffness = 360f)
+                                                )
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            isDraggingTab = false
+                                            scope.launch {
+                                                dropletPos.animateTo(
+                                                    targetValue = selectedIndex.toFloat(),
+                                                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f)
+                                                )
+                                            }
+                                        }
+                                    )
+                                },
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = label,
-                                tint = contentColor,
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .then(iconAnimModifier)
-                            )
-                            if (index == 0 && unreadCount > 0 && !isSelected) {
+                            navItems.forEachIndexed { index, (icon, _) ->
+                                val isSelected = visualActiveIndex == index
+                                val activeContent = if (isDark || ColorUtils.calculateLuminance(richAccentTint.toArgb()) < 0.36) {
+                                    Color.White
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                }
+                                val inactiveContent = if (isDark) Color.White.copy(alpha = 0.84f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f)
+                                val contentColor by animateColorAsState(
+                                    targetValue = if (isSelected) activeContent else inactiveContent,
+                                    animationSpec = ExpressiveMotion.defaultEffects(),
+                                    label = "liquidNavContent"
+                                )
+                                val iconAnimModifier = when (index) {
+                                    1 -> Modifier
+                                        .expressiveIconBounce(trigger = isSelected)
+                                        .expressiveIconActiveWobble(isSelected, activeScale = 1.12f, activeRotation = -8f)
+                                    3 -> Modifier
+                                        .expressiveIconBounce(trigger = isSelected)
+                                        .expressiveIconActiveWobble(isSelected, activeScale = 1.14f, activeRotation = 16f)
+                                    4 -> Modifier
+                                        .expressiveIconBounce(trigger = isSelected)
+                                        .expressiveIconSpin(durationMs = 15000)
+                                    else -> Modifier.expressiveIconBounce(trigger = isSelected)
+                                }
+
                                 Box(
                                     modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 10.dp, end = 10.dp)
-                                        .size(8.dp)
-                                        .expressiveIconPulse(minScale = 0.8f, maxScale = 1.25f, durationMs = 1300)
+                                        .weight(1f)
+                                        .height(48.dp)
                                         .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
-                                )
+                                        .clickable(role = Role.Tab) { onTabSelected(index) }
+                                        .pressScale(scaleFactor = 0.92f),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = navLabels[index],
+                                        tint = contentColor,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .then(iconAnimModifier)
+                                    )
+                                    if (index == 0 && unreadCount > 0 && !isSelected) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(top = 10.dp, end = 10.dp)
+                                                .size(8.dp)
+                                                .expressiveIconPulse(minScale = 0.8f, maxScale = 1.25f, durationMs = 1300)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.primary)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            // Separate Expressive Squircle Compose FAB (Gold tertiary)
-            val fabSource = remember { MutableInteractionSource() }
-            var fabTapCount by remember { mutableIntStateOf(0) }
-            Surface(
-                onClick = {
-                    fabTapCount++
-                    onComposeClick()
-                },
-                interactionSource = fabSource,
-                shape = rememberPressedCornerShape(fabSource, rest = 26.dp, pressed = 20.dp),
-                color = MaterialTheme.colorScheme.tertiary,
-                shadowElevation = 10.dp,
-                modifier = Modifier
-                    .size(fabSize)
-                    .pressScale(scaleFactor = 0.93f)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
+                // Liquid Glass Compose FAB (ported from QWEA0/Liquid-Glass-Android LiquidGlassFab)
+                val fabSource = remember { MutableInteractionSource() }
+                var fabTapCount by remember { mutableIntStateOf(0) }
+                var fabIsPressed by remember { mutableStateOf(false) }
+                var fabTouchPos by remember { mutableStateOf(Offset.Zero) }
+                val fabPressProgress by animateFloatAsState(
+                    targetValue = if (fabIsPressed) 1f else 0f,
+                    animationSpec = ExpressiveMotion.defaultEffects(),
+                    label = "fabGlassPress"
+                )
+                val fabBulgeScale by animateFloatAsState(
+                    targetValue = if (fabIsPressed) 1.07f else 1f,
+                    animationSpec = spring(dampingRatio = 0.62f, stiffness = 420f),
+                    label = "fabGlassBulge"
+                )
+                val restCornerDp = fabSize.value * 0.31f
+                val pressedCornerDp = fabSize.value * 0.24f
+                val fabShape = rememberPressedCornerShape(
+                    fabSource,
+                    rest = restCornerDp.dp,
+                    pressed = pressedCornerDp.dp
+                )
+                val fabCornerDp = if (fabIsPressed) pressedCornerDp else restCornerDp
+                val fabAccentTint = richAccentTint
+                val fabBackdropTint = fabAccentTint.copy(alpha = if (isDark) 0.30f else 0.28f)
+                val fabIconTint = if (isDark || ColorUtils.calculateLuminance(fabAccentTint.toArgb()) < 0.36) {
+                    Color.White
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+                Box(
+                    modifier = Modifier
+                        .size(fabSize)
+                        .graphicsLayer {
+                            scaleX = fabBulgeScale
+                            scaleY = fabBulgeScale
+                        }
+                        .shadow(elevation = 14.dp, shape = fabShape, clip = false)
+                        .liquidGlassLensSurface(
+                            cornerRadiiDp = floatArrayOf(fabCornerDp, fabCornerDp, fabCornerDp, fabCornerDp),
+                            tintColor = fabBackdropTint,
+                            adaptiveTint = false,
+                            glassTint = fabAccentTint.copy(alpha = if (isDark) 0.68f else 0.58f),
+                            blurRadiusDp = 18f,
+                            refractDp = 16f,
+                            dispersion = 0.075f,
+                            specStrength = 1.0f,
+                            dimAmount = if (isDark) 0.06f else 0.0f,
+                            satFactor = 1.44f,
+                            pressProgress = fabPressProgress,
+                            touchPosPx = fabTouchPos,
+                            touchAmp = fabPressProgress,
+                            isDark = isDark
+                        )
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull()
+                                    if (change != null) {
+                                        fabTouchPos = change.position
+                                        fabIsPressed = change.pressed
+                                    } else {
+                                        fabIsPressed = false
+                                    }
+                                }
+                            }
+                        }
+                        .clip(fabShape)
+                        .clickable(
+                            interactionSource = fabSource,
+                            indication = ripple(),
+                            onClick = {
+                                fabTapCount++
+                                onComposeClick()
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.Edit,
                         contentDescription = stringResource(R.string.nav_compose),
-                        tint = MaterialTheme.colorScheme.onTertiary,
+                        tint = fabIconTint,
                         modifier = Modifier
-                            .size(28.dp)
+                            .size(26.dp)
                             .expressiveIconBounce(trigger = fabTapCount)
                     )
+                }
+            } else {
+                // Classic Floating Pill Navigation Bar
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(navBarHeight)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceAround
+                    ) {
+                        navItems.forEachIndexed { index, (icon, _) ->
+                            val isSelected = selectedIndex == index
+                            val indicator by animateColorAsState(
+                                targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                animationSpec = ExpressiveMotion.defaultEffects(),
+                                label = "navIndicator"
+                            )
+                            val contentColor by animateColorAsState(
+                                targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.secondary,
+                                animationSpec = ExpressiveMotion.defaultEffects(),
+                                label = "navContent"
+                            )
+                            val iconAnimModifier = when (index) {
+                                1 -> Modifier
+                                    .expressiveIconBounce(trigger = isSelected)
+                                    .expressiveIconActiveWobble(isSelected, activeScale = 1.12f, activeRotation = -8f)
+                                3 -> Modifier
+                                    .expressiveIconBounce(trigger = isSelected)
+                                    .expressiveIconActiveWobble(isSelected, activeScale = 1.14f, activeRotation = 16f)
+                                4 -> Modifier
+                                    .expressiveIconBounce(trigger = isSelected)
+                                    .expressiveIconSpin(durationMs = 15000)
+                                else -> Modifier.expressiveIconBounce(trigger = isSelected)
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(CircleShape)
+                                    .background(indicator)
+                                    .clickable(role = Role.Tab) { onTabSelected(index) }
+                                    .pressScale(scaleFactor = 0.92f),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = navLabels[index],
+                                    tint = contentColor,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .then(iconAnimModifier)
+                                )
+                                if (index == 0 && unreadCount > 0 && !isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 10.dp, end = 10.dp)
+                                            .size(8.dp)
+                                            .expressiveIconPulse(minScale = 0.8f, maxScale = 1.25f, durationMs = 1300)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Classic Expressive Squircle Compose FAB (Gold tertiary)
+                val fabSource = remember { MutableInteractionSource() }
+                var fabTapCount by remember { mutableIntStateOf(0) }
+                Surface(
+                    onClick = {
+                        fabTapCount++
+                        onComposeClick()
+                    },
+                    interactionSource = fabSource,
+                    shape = rememberPressedCornerShape(fabSource, rest = 26.dp, pressed = 20.dp),
+                    color = MaterialTheme.colorScheme.tertiary,
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .size(fabSize)
+                        .pressScale(scaleFactor = 0.93f)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Edit,
+                            contentDescription = stringResource(R.string.nav_compose),
+                            tint = MaterialTheme.colorScheme.onTertiary,
+                            modifier = Modifier
+                                .size(28.dp)
+                                .expressiveIconBounce(trigger = fabTapCount)
+                        )
+                    }
                 }
             }
         }

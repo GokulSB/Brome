@@ -11,8 +11,8 @@ android {
         applicationId = "com.ripple.chat"
         minSdk = 24
         targetSdk = 36
-        versionCode = 15
-        versionName = "2.1"
+        versionCode = 17
+        versionName = "2.3"
     }
 
     signingConfigs {
@@ -43,9 +43,22 @@ android {
       shaders = false
     }
 
+    bundle {
+        language {
+            enableSplit = true
+        }
+        density {
+            enableSplit = true
+        }
+        abi {
+            enableSplit = true
+        }
+    }
+
     packaging {
       resources {
         excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        excludes += "DebugProbesKt.bin"
       }
     }
 }

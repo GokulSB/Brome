@@ -46,7 +46,22 @@ object CategoryKeywordManager {
             "neft",
             "imps",
             "credit card",
-            "debit card"
+            "debit card",
+            "recharge",
+            "recharged",
+            "txn",
+            "transaction",
+            "paid",
+            "spent",
+            "charged",
+            "deducted",
+            "payment",
+            "bill",
+            "gpay",
+            "phonepe",
+            "paytm",
+            "google play",
+            "card"
         ),
         "SHOPPING" to listOf(
             "order",

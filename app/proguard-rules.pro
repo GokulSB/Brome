@@ -1,6 +1,12 @@
 # Brome ProGuard / R8 Configuration Rules
 # Full R8 optimization, shrinking, and obfuscation enabled
 
+# Strip verbose/debug logs in Play Store release builds while keeping warnings/errors
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}
+
 # Preserve line numbers and source file names for readable stack traces in Play Console
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile

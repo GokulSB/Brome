@@ -79,7 +79,8 @@ data class BromeAppearance(
     val linkSafetyEnabled: Boolean = true,
     val listScrollAnimation: ListScrollAnimation = ListScrollAnimation.GENTLE_SCALE,
     val currencyMode: CurrencySelectionMode = CurrencySelectionMode.AUTO,
-    val manualCurrencyCode: String = "INR"
+    val manualCurrencyCode: String = "INR",
+    val liquidGlassEnabled: Boolean = true
 )
 
 class BromeSettings(private val context: Context) {
@@ -109,6 +110,7 @@ class BromeSettings(private val context: Context) {
         val LIST_SCROLL_ANIMATION = stringPreferencesKey("brome_list_scroll_animation")
         val CURRENCY_MODE = stringPreferencesKey("brome_currency_mode")
         val MANUAL_CURRENCY_CODE = stringPreferencesKey("brome_manual_currency_code")
+        val LIQUID_GLASS_ENABLED = booleanPreferencesKey("brome_liquid_glass_enabled")
     }
 
     val appearanceFlow: Flow<BromeAppearance> = context.bromeDataStore.data
@@ -150,7 +152,8 @@ class BromeSettings(private val context: Context) {
                 linkSafetyEnabled = prefs[K.LINK_SAFETY_ENABLED] ?: true,
                 listScrollAnimation = tryEnum(prefs[K.LIST_SCROLL_ANIMATION], ListScrollAnimation.GENTLE_SCALE),
                 currencyMode = tryEnum(prefs[K.CURRENCY_MODE], CurrencySelectionMode.AUTO),
-                manualCurrencyCode = prefs[K.MANUAL_CURRENCY_CODE] ?: "INR"
+                manualCurrencyCode = prefs[K.MANUAL_CURRENCY_CODE] ?: "INR",
+                liquidGlassEnabled = prefs[K.LIQUID_GLASS_ENABLED] ?: true
             ).also { Log.d("BromeSettings", "emit appearance=$it") }
         }
         .distinctUntilChanged()
@@ -227,6 +230,9 @@ class BromeSettings(private val context: Context) {
     }
     suspend fun setManualCurrencyCode(code: String) = write("manual_currency_code", code) {
         it[K.MANUAL_CURRENCY_CODE] = code.trim().uppercase().ifBlank { "INR" }
+    }
+    suspend fun setLiquidGlassEnabled(enabled: Boolean) = write("liquid_glass_enabled", enabled) {
+        it[K.LIQUID_GLASS_ENABLED] = enabled
     }
 
     private suspend fun write(name: String, value: Any, block: (MutablePreferences) -> Unit) {

@@ -45,6 +45,20 @@ class FinanceParserAndCurrencyTest {
             defaultCurrency = AppCurrency.INR
         )
         assertEquals(TransactionDirection.UNKNOWN, failedTx.direction)
+
+        val rechargeTx = FinanceParser.parse(
+            thread(sender = "AD-JIO", body = "Recharge of Rs 100.00 is successful for mobile 9876543210."),
+            defaultCurrency = AppCurrency.INR
+        )
+        assertEquals(TransactionDirection.DEBIT, rechargeTx.direction)
+        assertEquals(100.0, rechargeTx.amount, 0.01)
+
+        val googlePlayTx = FinanceParser.parse(
+            thread(sender = "AX-HDFCBK", body = "Txn Rs 100.00 done on card xx1234 at Google Play Store."),
+            defaultCurrency = AppCurrency.INR
+        )
+        assertEquals(TransactionDirection.DEBIT, googlePlayTx.direction)
+        assertEquals(100.0, googlePlayTx.amount, 0.01)
     }
 
     @Test

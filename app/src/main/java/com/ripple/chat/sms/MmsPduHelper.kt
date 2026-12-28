@@ -469,14 +469,58 @@ object MmsPduHelper {
                     ?.let { String(it.data, Charsets.UTF_8) }
                     ?.ifBlank { "[MMS Message]" } ?: "[MMS Media]"
                 val name = SmsReceiver.getContactName(context, sender)
+                val mmsMsgId = "mms_${decoded.timestampMs}"
+                val detectedTx = com.ripple.chat.notification.FinanceNotificationTrigger.detectForIncomingContext(
+                    context = context,
+                    address = sender,
+                    senderName = name,
+                    body = preview,
+                    messageDate = decoded.timestampMs,
+                    messageIdKey = mmsMsgId
+                )
+                val shouldPromptCat = if (detectedTx != null) {
+                    val txSig = com.ripple.chat.notification.FinanceNotificationTrigger.transactionSignature(
+                        address = sender,
+                        body = preview,
+                        tx = detectedTx
+                    )
+                    com.ripple.chat.notification.FinanceNotificationTrigger.shouldPostTransactionNotification(
+                        signature = txSig,
+                        nowMs = System.currentTimeMillis(),
+                        context = context
+                    )
+                } else false
+                val catNotifId = com.ripple.chat.notification.FinanceNotificationTrigger.categorizeNotificationIdFor(mmsMsgId)
+                val catIntent = if (detectedTx != null && shouldPromptCat) {
+                    com.ripple.chat.notification.FinanceNotificationTrigger.buildCategorizeIntent(
+                        context = context,
+                        address = sender,
+                        senderName = name,
+                        body = preview,
+                        messageDate = decoded.timestampMs,
+                        msgIdKey = mmsMsgId,
+                        categorizeNotificationId = catNotifId
+                    )
+                } else null
                 MessageNotificationHelper.showIncomingNotification(
                     context = context,
                     address = sender,
                     senderName = name,
                     body = preview,
                     otpCode = null,
-                    notificationId = (sender.hashCode() and 0x7FFFFFFF)
+                    notificationId = (sender.hashCode() and 0x7FFFFFFF),
+                    categorizeIntent = null
                 )
+                if (detectedTx != null && shouldPromptCat && catIntent != null) {
+                    MessageNotificationHelper.showTransactionCategorizeNotification(
+                        context = context,
+                        senderName = name,
+                        body = preview,
+                        parsedTx = detectedTx,
+                        categorizeIntent = catIntent,
+                        notificationId = catNotifId
+                    )
+                }
             }
             context.sendBroadcast(Intent("com.ripple.chat.NEW_SMS").apply { setPackage(context.packageName) })
         } catch (_: Exception) {

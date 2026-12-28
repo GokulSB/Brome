@@ -768,6 +768,26 @@ fun SettingsScreen(
                                                     onCheckedChange = { coroutineScope.launch { bromeSettings.setKeepOneSharpCorner(it) } }
                                                 )
                                             }
+
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text("Liquid Glass (Nav Bar & FAB)", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                    Text("Optical lens refraction, specular rim & droplet indicator", fontFamily = FigtreeFontFamily, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                Switch(
+                                                    checked = appearance.liquidGlassEnabled,
+                                                    onCheckedChange = { enabled ->
+                                                        coroutineScope.launch { bromeSettings.setLiquidGlassEnabled(enabled) }
+                                                        BromeToast.show(context, if (enabled) "Liquid Glass enabled on Nav Bar & FAB" else "Liquid Glass disabled")
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
 
@@ -1253,14 +1273,31 @@ fun SettingsScreen(
                                     }
                                 }
 
-                                // Navigation Pill, FAB Size & Search Hint
+                                // Navigation Pill, FAB Size, Liquid Glass & Search Hint
                                 Surface(
                                     shape = RoundedCornerShape(28.dp),
                                     color = MaterialTheme.colorScheme.surfaceContainer,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        Text("Navigation Bar & Search", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                        Text("Navigation Bar, FAB & Search", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("Liquid Glass Effect", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                                Text("Live optical lens blur & droplet physics on Nav Bar & FAB", fontFamily = FigtreeFontFamily, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Switch(
+                                                checked = appearance.liquidGlassEnabled,
+                                                onCheckedChange = { enabled ->
+                                                    coroutineScope.launch { bromeSettings.setLiquidGlassEnabled(enabled) }
+                                                    BromeToast.show(context, if (enabled) "Liquid Glass enabled on Nav Bar & FAB" else "Liquid Glass disabled")
+                                                }
+                                            )
+                                        }
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 Text("Pill Height", fontFamily = FigtreeFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)

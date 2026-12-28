@@ -330,14 +330,18 @@ object CategoryClassifier {
         }
 
         // ── Priority 1.3: Obvious Financial Transactions (without OTP) ──
-        val hasRsAmount = Regex("""(?:rs\.?|inr)\s?[\d,]+""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        val hasRsAmount = Regex("""(?:rs\.?|inr|₹|usd|\$|eur|€|gbp|£)\s?[\d,]+|[\d,]+\s*(?:rs\.?|inr|rupees|\/-)""", RegexOption.IGNORE_CASE).containsMatchIn(text)
         val financeKeywords = activeKeywords["FINANCE"] ?: defaultMap["FINANCE"].orEmpty()
         val hasTransactionVerb = financeKeywords.any { matchesKeyword(text, it) }
         val hasBankKeyword = text.contains("a/c") || text.contains("acct") ||
                              text.contains("bank") || text.contains("upi") ||
                              text.contains("imps") || text.contains("neft") ||
                              text.contains("rtgs") || text.contains("balance") ||
-                             text.contains("avl bal")
+                             text.contains("avl bal") || text.contains("recharge") ||
+                             text.contains("txn") || text.contains("transaction") ||
+                             text.contains("card") || text.contains("vpa") ||
+                             text.contains("gpay") || text.contains("phonepe") ||
+                             text.contains("paytm") || text.contains("google play")
         if (hasRsAmount && (hasTransactionVerb || hasBankKeyword)) {
             return SmsCategory.FINANCE
         }

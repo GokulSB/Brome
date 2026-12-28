@@ -27,8 +27,11 @@ import com.ripple.chat.theme.ExpressiveMotion
 import com.ripple.chat.ui.chat.ChatsScreen
 import com.ripple.chat.ui.chat.ChatsViewModel
 import com.ripple.chat.ui.chat.StarredScreen
+import com.ripple.chat.ui.components.LocalLiquidGlassBackdrop
 import com.ripple.chat.ui.components.TideFloatingNavAndFab
 import com.ripple.chat.ui.components.TideUndoSnackbar
+import com.ripple.chat.ui.components.recordLiquidGlassBackdrop
+import com.ripple.chat.ui.components.rememberLiquidGlassBackdropState
 import com.ripple.chat.ui.contacts.ContactsScreen
 import com.ripple.chat.ui.finance.FinanceLedgerScreen
 import com.ripple.chat.ui.finance.FinanceLedgerViewModel
@@ -122,7 +125,21 @@ fun MainScreen(
         seedColor = seedColor,
         appearance = appearance
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        val backdropState = rememberLiquidGlassBackdropState()
+        LaunchedEffect(pagerState.currentPage, pagerState.currentPageOffsetFraction, appearance.liquidGlassEnabled) {
+            if (appearance.liquidGlassEnabled) {
+                backdropState.bump()
+            }
+        }
+        CompositionLocalProvider(
+            LocalLiquidGlassBackdrop provides backdropState
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .recordLiquidGlassBackdrop(backdropState, enabled = appearance.liquidGlassEnabled)
+                ) {
             BromeBackground(
                 design = appearance.backgroundDesign,
                 seed = appearance.backgroundSeed,
@@ -192,6 +209,7 @@ fun MainScreen(
                     )
                 }
             }
+            }
 
             // Tide Nav Pill and Compose FAB (visible on all 4 main tabs including Finance!)
             AnimatedVisibility(
@@ -253,6 +271,7 @@ fun MainScreen(
                         }
                     )
                 }
+            }
             }
         }
     }

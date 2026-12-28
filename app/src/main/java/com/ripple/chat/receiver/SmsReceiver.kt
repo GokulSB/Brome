@@ -33,6 +33,16 @@ open class SmsReceiver : BroadcastReceiver() {
                 ?: "Unknown"
             val body = messages.mapNotNull { it.displayMessageBody ?: it.messageBody }.joinToString(separator = "")
             val messageDate = messages[0].timestampMillis.takeIf { it > 0 } ?: System.currentTimeMillis()
+            val nowMs = System.currentTimeMillis()
+            val dedupeSig = "${com.ripple.chat.sms.AddressNormalizer.canonicalKey(senderNumber)}_${body.trim().hashCode()}"
+            synchronized(processedMessages) {
+                val prevSeen = processedMessages.get(dedupeSig)
+                if (prevSeen != null && (nowMs - prevSeen) in 0L..15_000L) {
+                    Log.d(TAG, "Duplicate incoming broadcast skipped in SmsReceiver: $dedupeSig")
+                    return
+                }
+                processedMessages.put(dedupeSig, nowMs)
+            }
 
             // Run through unified MessageIngest pipeline
             val ingestResult = com.ripple.chat.data.MessageIngest.ingestMessage(
@@ -42,12 +52,16 @@ open class SmsReceiver : BroadcastReceiver() {
                 messageDate = messageDate,
                 isFromMe = false
             )
+            if (ingestResult == null) {
+                Log.d(TAG, "MessageIngest ignored duplicate/invalid incoming SMS; skipping notifications")
+                return
+            }
 
-            val cleanSender = ingestResult?.address ?: com.ripple.chat.utils.MessageParser.cleanAddress(senderNumber) ?: senderNumber
+            val cleanSender = ingestResult.address
             val smsRepo = com.ripple.chat.data.SmsRepository(context)
             val isSuppressed = smsRepo.isBlocked(cleanSender) ||
                 cleanSender in smsRepo.getSpamOverrideAddresses() ||
-                (ingestResult != null && ingestResult.threadId in smsRepo.getSpamOverrideThreadIds()) ||
+                ingestResult.threadId in smsRepo.getSpamOverrideThreadIds() ||
                 com.ripple.chat.data.ContactMuteManager.isMuted(context, cleanSender)
             if (isSuppressed) {
                 Log.d(TAG, "Silenced incoming SMS alert for blocked/spam/muted sender: $cleanSender")
@@ -56,6 +70,50 @@ open class SmsReceiver : BroadcastReceiver() {
 
             val sender = getContactName(context, cleanSender)
             val otpResult = OtpParser.parseOtp(body, messageDate)
+            val msgId = if (ingestResult.messageId > 0L) {
+                "sms_${ingestResult.messageId}"
+            } else {
+                "sms_${messageDate}"
+            }
+
+            // Detect debit/credit transaction & enforce strict single-notification dedup
+            val detectedTx = com.ripple.chat.notification.FinanceNotificationTrigger.detectForIncomingContext(
+                context = context,
+                address = cleanSender,
+                senderName = sender,
+                body = body,
+                messageDate = messageDate,
+                messageIdKey = msgId
+            )
+            val shouldPromptCategorize = if (detectedTx != null) {
+                val txSig = com.ripple.chat.notification.FinanceNotificationTrigger.transactionSignature(
+                    address = cleanSender,
+                    body = body,
+                    tx = detectedTx
+                )
+                com.ripple.chat.notification.FinanceNotificationTrigger.shouldPostTransactionNotification(
+                    signature = txSig,
+                    nowMs = nowMs,
+                    context = context
+                )
+            } else {
+                false
+            }
+            val categorizeNotificationId =
+                com.ripple.chat.notification.FinanceNotificationTrigger.categorizeNotificationIdFor(msgId)
+            val categorizeIntent = if (detectedTx != null && shouldPromptCategorize) {
+                com.ripple.chat.notification.FinanceNotificationTrigger.buildCategorizeIntent(
+                    context = context,
+                    address = cleanSender,
+                    senderName = sender,
+                    body = body,
+                    messageDate = messageDate,
+                    msgIdKey = msgId,
+                    categorizeNotificationId = categorizeNotificationId
+                )
+            } else {
+                null
+            }
 
             val notificationId = (cleanSender.hashCode() and 0x7FFFFFFF)
             com.ripple.chat.notification.MessageNotificationHelper.showIncomingNotification(
@@ -64,8 +122,20 @@ open class SmsReceiver : BroadcastReceiver() {
                 senderName = sender,
                 body = body,
                 otpCode = otpResult?.code,
-                notificationId = notificationId
+                notificationId = notificationId,
+                categorizeIntent = null
             )
+
+            if (detectedTx != null && shouldPromptCategorize && categorizeIntent != null) {
+                com.ripple.chat.notification.MessageNotificationHelper.showTransactionCategorizeNotification(
+                    context = context,
+                    senderName = sender,
+                    body = body,
+                    parsedTx = detectedTx,
+                    categorizeIntent = categorizeIntent,
+                    notificationId = categorizeNotificationId
+                )
+            }
         }
 
         fun getContactName(context: Context, phoneNumber: String): String {

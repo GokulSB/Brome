@@ -41,6 +41,7 @@ class NoHardcodedStylingTest {
         "TideComponents.kt",
         "ContactsScreen.kt",
         "FinanceLedgerScreen.kt",
+        "FinanceCategorizeActivity.kt",
         "OnboardingScreen.kt",
         "ProfileScreen.kt",
         "TrashScreen.kt",

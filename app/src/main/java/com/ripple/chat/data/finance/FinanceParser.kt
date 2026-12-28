@@ -20,11 +20,12 @@ object FinanceParser {
         CurrencyPattern(AppCurrency.GBP, Regex("""(?i)(?:£|gbp)\s*([\d,]+(?:\.\d{1,2})?)""")),
         CurrencyPattern(AppCurrency.AED, Regex("""(?i)(?:aed|dhs\.?)\s*([\d,]+(?:\.\d{1,2})?)""")),
         CurrencyPattern(AppCurrency.SAR, Regex("""(?i)(?:sar)\s*([\d,]+(?:\.\d{1,2})?)""")),
-        CurrencyPattern(AppCurrency.JPY, Regex("""(?i)(?:¥|jpy)\s*([\d,]+(?:\.\d{1,2})?)"""))
+        CurrencyPattern(AppCurrency.JPY, Regex("""(?i)(?:¥|jpy)\s*([\d,]+(?:\.\d{1,2})?)""")),
+        CurrencyPattern(AppCurrency.INR, Regex("""(?i)([\d,]+(?:\.\d{1,2})?)\s*(?:rs\.?|inr|rupees|\/-)"""))
     )
 
     private val verbAmountRegex = Regex(
-        """(?i)(?:debited|credited|paid|spent|withdrawn|charged|deducted|received|deposited)(?:\s+(?:by|for|with|of))?\s*([\d,]+(?:\.\d{1,2})?)"""
+        """(?i)(?:debited|credited|paid|spent|withdrawn|charged|deducted|received|deposited|recharged|recharge|txn|transaction|payment)(?:\s+(?:by|for|with|of|at|on|to|rs\.?|inr|₹))?\s*([\d,]+(?:\.\d{1,2})?)"""
     )
 
     private val accountRegexes = listOf(
@@ -61,19 +62,53 @@ object FinanceParser {
         val hasTransactionVerb = bodyLower.containsAny(
             "debited", "credited", "paid", "spent", "withdrawn", "charged",
             "deducted", "received", "deposited", "refund", "cashback",
-            "salary", "sent", "emi", "purchase", "txn"
+            "salary", "sent", "emi", "purchase", "purchased", "txn", "transaction",
+            "recharge", "recharged", "payment", "bill", "autopay", "auto-pay",
+            "vpa", "upi", "gpay", "phonepe", "paytm", "card", "google play", "play store"
         )
 
-        val isOtpAlertWithoutTxn = (bodyLower.contains("otp") || bodyLower.contains("one time password")) &&
-            !bodyLower.containsAny("debited", "credited", "paid", "spent", "withdrawn", "charged")
+        val isOtpAlertWithoutTxn = (
+            bodyLower.contains("otp") ||
+                bodyLower.contains("one time password") ||
+                bodyLower.contains("verification code")
+            ) && (
+            bodyLower.contains("your otp") ||
+                bodyLower.contains("otp is") ||
+                bodyLower.contains("is your") ||
+                bodyLower.contains("do not share") ||
+                bodyLower.contains("valid for") ||
+                bodyLower.contains("use code") ||
+                bodyLower.contains("use otp") ||
+                bodyLower.contains("secret code")
+            ) && !bodyLower.containsAny(
+            "debited", "credited", "paid", "spent", "charged", "deducted",
+            "received", "recharged", "recharge of", "successful", "done", "txn rs", "txn of rs"
+        )
 
         var direction = when {
             looksFailedOrOtpOnly || isOtpAlertWithoutTxn -> TransactionDirection.UNKNOWN
-            bodyLower.containsAny("debited", "paid", "spent", "withdrawn", "charged", "deducted", "purchase", "sent", "emi", "autopay", "auto-pay") &&
-                !bodyLower.contains("refund") &&
-                !bodyLower.contains("cashback") -> TransactionDirection.DEBIT
+            bodyLower.containsAny(
+                "credited", "received", "refund", "cashback", "deposited", "salary", "reversed", "reversal"
+            ) && !bodyLower.containsAny("debited", "paid", "spent", "charged", "deducted", "recharge", "txn") -> TransactionDirection.CREDIT
+
+            bodyLower.containsAny(
+                "debited", "paid", "spent", "withdrawn", "charged", "deducted", "purchase", "purchased",
+                "sent", "emi", "autopay", "auto-pay", "recharge", "recharged", "txn", "transaction",
+                "payment of", "payment for", "payment to", "bill paid", "spent on", "used at", "used on",
+                "google play", "play store", "app store"
+            ) && !bodyLower.contains("refund") && !bodyLower.contains("cashback") -> TransactionDirection.DEBIT
+
             bodyLower.containsAny("credited", "received", "refund", "cashback", "deposited", "salary", "reversed") -> TransactionDirection.CREDIT
+
             else -> TransactionDirection.UNKNOWN
+        }
+
+        val idKey = uniqueMessageId ?: "${thread.threadId}_${thread.date}"
+        val dirOverride = if (context != null) FinanceStateManager.getTransactionDirectionOverride(context, idKey) else null
+        val catOverride = if (context != null) FinanceStateManager.getTransactionCategoryOverride(context, idKey) else null
+
+        if (dirOverride != null) {
+            direction = dirOverride
         }
 
         // Ignore credit card payment confirmations from inflating Income
@@ -156,11 +191,12 @@ object FinanceParser {
         }
 
         // Unified spend / income category so Donut, Bar Chart, Passbook & CSV match cleanly
-        val category = if (direction == TransactionDirection.CREDIT) {
+        val baseCategory = if (direction == TransactionDirection.CREDIT) {
             FinanceCategorizer.getIncomeCategory(thread.address, rawBody, context).label
         } else {
             FinanceCategorizer.getExpenseCategory(thread.address, rawBody, context).label
         }
+        val category = catOverride ?: baseCategory
 
         val referenceKey = refIdRegex.find(rawBody)?.groupValues?.getOrNull(1)?.uppercase().orEmpty()
 

@@ -10,9 +10,11 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import com.ripple.chat.theme.ExpressiveMotion
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,7 +22,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -408,106 +412,163 @@ fun FinanceLedgerScreen(
                     // PASSBOOK LEDGER VIEW
                     val passbookListState = rememberLazyListState()
                     val scrollAnim = LocalBromeAppearance.current.listScrollAnimation
-                    LazyColumn(
-                        state = passbookListState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 140.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                    groupedTransactions.entries.forEach { entry ->
-                        val dateHeader = entry.key
-                        val transactions = entry.value
+                    val filteredPassbookTransactions = remember(groupedTransactions, currentMode) {
+                        val targetDirection = if (currentMode == FinanceMode.INCOME) TransactionDirection.CREDIT else TransactionDirection.DEBIT
+                        groupedTransactions.mapValues { (_, txList) ->
+                            txList.filter { it.direction == targetDirection }
+                        }.filterValues { it.isNotEmpty() }
+                    }
 
-                        item(key = "hdr_$dateHeader") {
-                            Text(
-                                text = dateHeader.uppercase(),
-                                fontFamily = FigtreeFontFamily,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                letterSpacing = 1.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 8.dp, top = 16.dp, bottom = 6.dp)
-                            )
-                        }
-
-                        itemsIndexed(transactions, key = { _, tx -> tx.id }) { idx, tx ->
-                            val rowKey = tx.id
-                            val isCredit = tx.direction == TransactionDirection.CREDIT
-                            val origCurrency = AppCurrency.fromCodeOrNull(tx.originalCurrencyCode)
-                            val railPart = if (tx.paymentRail.isNotBlank()) " · ${tx.paymentRail}" else ""
-                            val convertedNote = if (origCurrency != null && origCurrency.code != activeCurrency.code) {
-                                " · ${CurrencyManager.formatWithSymbol(tx.originalAmount, origCurrency)}"
-                            } else ""
+                    if (filteredPassbookTransactions.isEmpty()) {
+                        Box(
+                            modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Surface(
-                                onClick = { recategorizeTx = tx },
-                                shape = expressiveGroupedShape(idx, transactions.size, outerRadius = 28.dp, innerRadius = 8.dp),
+                                shape = RoundedCornerShape(32.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainer,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .expressiveListScrollTransform(passbookListState, rowKey, scrollAnim)
-                                    .then(expressiveItemMotion(scrollAnim))
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Column(
+                                    modifier = Modifier.padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(46.dp)
-                                            .clip(if (isCredit) ExpressiveShieldBadgeShape else CircleShape)
-                                            .background(if (isCredit) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer),
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primaryContainer),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(
-                                            text = tx.avatarInitial.toString(),
-                                            fontFamily = BricolageFontFamily,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 18.sp,
-                                            color = if (isCredit) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                                        Icon(
+                                            if (currentMode == FinanceMode.INCOME) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(26.dp)
                                         )
                                     }
-
-                                    Spacer(modifier = Modifier.width(14.dp))
-
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = tx.accountLabel,
-                                            fontFamily = BricolageFontFamily,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 15.sp,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = "${tx.senderId} · ${tx.category}$railPart$convertedNote",
-                                            fontFamily = FigtreeFontFamily,
-                                            fontSize = 12.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-
                                     Text(
-                                        text = CurrencyManager.formatWithSymbol(
-                                            tx.amount,
-                                            activeCurrency,
-                                            signedPrefix = if (isCredit) "+" else "−"
-                                        ),
-                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 15.sp,
-                                        color = if (isCredit) (if (dark) VerifiedGreen else VerifiedGreenLight) else MaterialTheme.colorScheme.onSurface
+                                        text = if (currentMode == FinanceMode.INCOME) "No Income Records" else "No Expense Records",
+                                        fontFamily = BricolageFontFamily,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 18.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "No ${if (currentMode == FinanceMode.INCOME) "income" else "expense"} transactions found for ${selectedMonth.ifEmpty { "this period" }}.",
+                                        fontFamily = FigtreeFontFamily,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
                         }
+                    } else {
+                        LazyColumn(
+                            state = passbookListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 140.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            filteredPassbookTransactions.entries.forEach { entry ->
+                                val dateHeader = entry.key
+                                val transactions = entry.value
+
+                                item(key = "hdr_$dateHeader") {
+                                    Text(
+                                        text = dateHeader.uppercase(),
+                                        fontFamily = FigtreeFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        letterSpacing = 1.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(start = 8.dp, top = 16.dp, bottom = 6.dp)
+                                    )
+                                }
+
+                                itemsIndexed(transactions, key = { _, tx -> tx.id }) { idx, tx ->
+                                    val rowKey = tx.id
+                                    val isCredit = tx.direction == TransactionDirection.CREDIT
+                                    val origCurrency = AppCurrency.fromCodeOrNull(tx.originalCurrencyCode)
+                                    val railPart = if (tx.paymentRail.isNotBlank()) " · ${tx.paymentRail}" else ""
+                                    val convertedNote = if (origCurrency != null && origCurrency.code != activeCurrency.code) {
+                                        " · ${CurrencyManager.formatWithSymbol(tx.originalAmount, origCurrency)}"
+                                    } else ""
+                                    Surface(
+                                        shape = expressiveGroupedShape(idx, transactions.size, outerRadius = 28.dp, innerRadius = 8.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .expressiveListScrollTransform(passbookListState, rowKey, scrollAnim)
+                                            .then(expressiveItemMotion(scrollAnim))
+                                            .combinedClickable(
+                                                onClick = { recategorizeTx = tx },
+                                                onLongClick = { recategorizeTx = tx }
+                                            )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(46.dp)
+                                                    .clip(if (isCredit) ExpressiveShieldBadgeShape else CircleShape)
+                                                    .background(if (isCredit) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.primaryContainer),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = tx.avatarInitial.toString(),
+                                                    fontFamily = BricolageFontFamily,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 18.sp,
+                                                    color = if (isCredit) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                            }
+
+                                            Spacer(modifier = Modifier.width(14.dp))
+
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = tx.accountLabel,
+                                                    fontFamily = BricolageFontFamily,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 15.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                Text(
+                                                    text = "${tx.senderId} · ${tx.category}$railPart$convertedNote",
+                                                    fontFamily = FigtreeFontFamily,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+
+                                            Text(
+                                                text = CurrencyManager.formatWithSymbol(
+                                                    tx.amount,
+                                                    activeCurrency,
+                                                    signedPrefix = if (isCredit) "+" else "−"
+                                                ),
+                                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 15.sp,
+                                                color = if (isCredit) (if (dark) VerifiedGreen else VerifiedGreenLight) else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                }
                 } else {
                     // CHARTS & CATEGORIZED VIEW
                     LazyColumn(
@@ -661,7 +722,7 @@ fun FinanceLedgerScreen(
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.Bottom
                                             ) {
-                                                if (highlight && pt.amount > 0.0) {
+                                                if (pt.amount > 0.0) {
                                                     Text(
                                                         text = CurrencyManager.formatWithSymbol(pt.amount, activeCurrency),
                                                         fontSize = 10.sp,
@@ -1212,33 +1273,121 @@ fun FinanceLedgerScreen(
         }
 
         recategorizeTx?.let { tx ->
-            val options = if (tx.direction == TransactionDirection.CREDIT) {
+            val categoryOptions = if (tx.direction == TransactionDirection.CREDIT) {
                 IncomeCategory.entries.map { it.name to it.label }
             } else {
                 ExpenseCategory.entries.map { it.name to it.label }
             }
             AlertDialog(
                 onDismissRequest = { recategorizeTx = null },
-                title = { Text("Categorize ${tx.accountLabel}", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold) },
+                title = { Text("Manage ${tx.accountLabel}", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
                         Text(
-                            text = "Assign future messages from ${tx.senderId} to:",
+                            text = "${CurrencyManager.formatWithSymbol(tx.amount, activeCurrency)} · ${tx.senderId}",
                             fontFamily = FigtreeFontFamily,
-                            fontSize = 12.sp,
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        Text(
+                            text = "TRANSACTION TYPE",
+                            fontFamily = FigtreeFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            letterSpacing = 1.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        options.forEach { (enumName, label) ->
+
+                        if (tx.direction == TransactionDirection.DEBIT) {
+                            Surface(
+                                onClick = {
+                                    FinanceStateManager.setTransactionDirectionOverride(context, tx.id, TransactionDirection.CREDIT)
+                                    recategorizeTx = null
+                                    BromeToast.show(context, "Moved transaction to Income")
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                modifier = Modifier.fillMaxWidth().pressScale()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ArrowDownward, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
+                                    Text("Move Expense to Income", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                            }
+                        } else if (tx.direction == TransactionDirection.CREDIT) {
+                            Surface(
+                                onClick = {
+                                    FinanceStateManager.setTransactionDirectionOverride(context, tx.id, TransactionDirection.DEBIT)
+                                    recategorizeTx = null
+                                    BromeToast.show(context, "Moved transaction to Expense")
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.fillMaxWidth().pressScale()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ArrowUpward, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                    Text("Move Income to Expense", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                }
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                FinanceStateManager.setTransactionDirectionOverride(context, tx.id, TransactionDirection.UNKNOWN)
+                                recategorizeTx = null
+                                BromeToast.show(context, "Transaction ignored from Finance")
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.fillMaxWidth().pressScale()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Rounded.Block, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
+                                Text("Ignore Completely (Don't count)", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Text(
+                            text = "CHANGE CATEGORY",
+                            fontFamily = FigtreeFontFamily,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            letterSpacing = 1.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        categoryOptions.forEach { (enumName, label) ->
                             val isCur = label == tx.category
                             Surface(
                                 onClick = {
+                                    FinanceStateManager.setTransactionCategoryOverride(context, tx.id, label)
                                     FinanceCategorizer.setOverride(tx.senderId, enumName, context)
                                     recategorizeTx = null
-                                    BromeToast.show(context, "Updated ${tx.senderId} → $label")
+                                    BromeToast.show(context, "Category updated → $label")
                                 },
                                 shape = RoundedCornerShape(14.dp),
                                 color = if (isCur) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().pressScale()
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),

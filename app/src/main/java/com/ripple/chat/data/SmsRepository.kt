@@ -542,11 +542,8 @@ class SmsRepository(private val context: Context) {
                     if (category == SmsCategory.SPAM || category == SmsCategory.OTP) continue
                     val syntheticThread = ChatThread(tid, cleanAddr, body, msgDate, isRead, typeVal, category = SmsCategory.FINANCE)
                     val previewParsed = com.ripple.chat.data.finance.FinanceParser.parse(syntheticThread, defaultCurrency, context)
-                    val isFinancialSenderOrCat = category == SmsCategory.FINANCE ||
-                        com.ripple.chat.sms.AddressNormalizer.isAlphanumericSender(rawAddr)
                     if (previewParsed.amount > 0.0 &&
-                        previewParsed.direction != com.ripple.chat.data.finance.TransactionDirection.UNKNOWN &&
-                        isFinancialSenderOrCat
+                        previewParsed.direction != com.ripple.chat.data.finance.TransactionDirection.UNKNOWN
                     ) {
                         result.add("sms_$smsId" to syntheticThread)
                     }
@@ -567,8 +564,7 @@ class SmsRepository(private val context: Context) {
                 val synthetic = ChatThread(sim.uiMessageId, sim.address, sim.body, sim.date, sim.isRead, Telephony.Sms.MESSAGE_TYPE_INBOX, category = SmsCategory.FINANCE)
                 val preview = com.ripple.chat.data.finance.FinanceParser.parse(synthetic, defaultCurrency, context)
                 if (preview.amount > 0.0 &&
-                    preview.direction != com.ripple.chat.data.finance.TransactionDirection.UNKNOWN &&
-                    (category == SmsCategory.FINANCE || com.ripple.chat.sms.AddressNormalizer.isAlphanumericSender(sim.address))
+                    preview.direction != com.ripple.chat.data.finance.TransactionDirection.UNKNOWN
                 ) {
                     result.add("sim_${sim.uiMessageId}" to synthetic)
                 }
