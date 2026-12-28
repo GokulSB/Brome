@@ -95,6 +95,7 @@ fun SettingsScreen(
     var showDeleteAllMessagesDialog by remember { mutableStateOf(false) }
     var resetFinanceOnDeleteAll by remember { mutableStateOf(true) }
     var showResetFinanceDialog by remember { mutableStateOf(false) }
+    var showLicensesDialog by remember { mutableStateOf(false) }
     var colorPickerTarget by remember { mutableStateOf<String?>(null) } // "seed" | "sender" | "receiver"
     var seedShuffleTick by remember { mutableIntStateOf(0) }
     val smsRepo = remember(context) { SmsRepository(context) }
@@ -1724,6 +1725,72 @@ fun SettingsScreen(
                             }
                         }
                     }
+
+                    // ── ABOUT & OPEN SOURCE LICENSES ──
+                    val pkgInfo = remember(context) {
+                        try {
+                            context.packageManager.getPackageInfo(context.packageName, 0)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    val appVerLabel = remember(pkgInfo) {
+                        val verName = pkgInfo?.versionName ?: "3.0"
+                        val verCode = if (pkgInfo != null) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo.longVersionCode else @Suppress("DEPRECATION") pkgInfo.versionCode.toLong()
+                        } else 18L
+                        "Brome Messages v$verName ($verCode)"
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SettingsSectionTitle("ABOUT & LEGAL")
+                        Surface(
+                            onClick = { showLicensesDialog = true },
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.fillMaxWidth().pressScale()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Gavel,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Open Source Licenses",
+                                        fontFamily = BricolageFontFamily,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 15.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "$appVerLabel · Third-party notices",
+                                        fontFamily = FigtreeFontFamily,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Icon(
+                                    Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(24.dp))
@@ -1942,6 +2009,73 @@ fun SettingsScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { showBlockedDialog = false }) { Text("Close") } }
+        )
+    }
+
+    if (showLicensesDialog) {
+        AlertDialog(
+            onDismissRequest = { showLicensesDialog = false },
+            icon = { Icon(Icons.Rounded.Gavel, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Open Source Licenses", fontFamily = BricolageFontFamily, fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "LiquidGlass for Android",
+                        fontFamily = BricolageFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Optical lens AGSL shader and navigation bar / FAB animation concepts adapted from github.com/QWEA0/Liquid-Glass-Android.",
+                        fontFamily = FigtreeFontFamily,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "MIT License\n\n" +
+                                "Copyright (c) 2025-2026 pandadog\n\n" +
+                                "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\n" +
+                                "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\n" +
+                                "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontSize = 10.sp,
+                            lineHeight = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Text(
+                        text = "AndroidX, Jetpack Compose, Material3, Coil & libphonenumber",
+                        fontFamily = BricolageFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Licensed under the Apache License, Version 2.0.",
+                        fontFamily = FigtreeFontFamily,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLicensesDialog = false }) {
+                    Text("Close", fontFamily = FigtreeFontFamily, fontWeight = FontWeight.Bold)
+                }
+            }
         )
     }
 
